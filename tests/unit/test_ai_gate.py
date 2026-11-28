@@ -226,6 +226,63 @@ def main():
     result = gate.judge("测试")
     check("模型加载不了时返回 None（按失败处理）", result is None, str(result))
 
+    # ============ G. 关闭思考过程（reasoning_effort）
+    # 小模型默认会先写一大段思考再回答。实测 qwen3.5:0.8b 不关思考时
+    # 要生成 2371 个 token、耗时 65 秒 —— 门卫超时只有 10 秒，必失败。
+    print("\n[G] 关闭思考过程")
+    session = FakeSession("true")
+    gate = AIGate({"mode": "enforce", "backend": "llm",
+                   "base_url": "https://x/v1", "model": "m"},
+                  session=session)
+    gate.judge("测试")
+    check("默认会带上 reasoning_effort=none",
+          session.calls[0]["json"].get("reasoning_effort") == "none",
+          str(session.calls[0]["json"].get("reasoning_effort")))
+
+    session = FakeSession("true")
+    gate = AIGate({"mode": "enforce", "backend": "llm",
+                   "base_url": "https://x/v1", "model": "m",
+                   "disable_thinking": False},
+                  session=session)
+    gate.judge("测试")
+    check("关掉该选项时不带 reasoning_effort",
+          "reasoning_effort" not in session.calls[0]["json"], "")
+
+    print("\n[G2] 服务端不认这个字段时自动重试")
+    class PickySession(FakeSession):
+        """第一次返回 400，第二次（去掉字段后）成功。"""
+
+        def post(self, url, **kwargs):
+            self.calls.append({"url": url, **kwargs})
+            field = kwargs.get("json", {}).get("reasoning_effort")
+            if field is not None:
+                return FakeResponse("bad request", status=400)
+            return FakeResponse({"choices": [{"message": {"content": "true"}}]})
+
+    session = PickySession()
+    gate = AIGate({"mode": "enforce", "backend": "llm",
+                   "base_url": "https://x/v1", "model": "m"},
+                  session=session)
+    result = gate.judge("测试")
+    check("400 后去掉字段重试", len(session.calls) == 2, str(len(session.calls)))
+    check("重试后拿到了结果", result is True, str(result))
+    check("第二次请求里没有 reasoning_effort",
+          "reasoning_effort" not in session.calls[1]["json"], "")
+
+    print("\n[G3] 答案在 reasoning_content 里时也能读出来")
+    class ReasoningSession(FakeSession):
+        def post(self, url, **kwargs):
+            self.calls.append({"url": url, **kwargs})
+            return FakeResponse({"choices": [{
+                "message": {"content": "", "reasoning_content": "结论：false"}}]})
+
+    session = ReasoningSession()
+    gate = AIGate({"mode": "enforce", "backend": "llm",
+                   "base_url": "https://x/v1", "model": "m"},
+                  session=session)
+    result = gate.judge("测试")
+    check("从 reasoning_content 里取到了答案", result is False, str(result))
+
     print("\n" + "=" * 70)
     print(f"  通过 {len(PASSED)} 项，失败 {len(FAILED)} 项")
     for name, detail in FAILED:

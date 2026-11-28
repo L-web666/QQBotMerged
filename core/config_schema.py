@@ -110,6 +110,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "api_key": "",
         "model": "",
         "timeout_seconds": 10,
+        "disable_thinking": True,
         "on_error": "reply",
         "prompt": "",
         "local_model": "",
@@ -356,6 +357,10 @@ FIELDS: Dict[str, Dict[str, Any]] = {
                         "建议用便宜或本地的小模型（判断任务不需要大模型）"),
     "ai_gate.timeout_seconds": _f("int", "判断超时", "秒；超时就按下面的失败策略处理",
                                   min=3, max=120),
+    "ai_gate.disable_thinking": _f("bool", "关闭思考过程",
+                                   "小模型（qwen3.5 等）默认会先写一大段思考再回答，"
+                                   "慢几十倍。开着这个会要求它直接给答案。"
+                                   "服务商不支持时会自动退回普通请求"),
     "ai_gate.on_error": _f("enum", "判断失败时",
                            "推荐「当成该回」：模型挂了机器人还能正常工作",
                            options=[["reply", "当成该回"],
@@ -642,7 +647,8 @@ SECTION_FIELDS: Dict[str, List[str]] = {
            "ai.timeout_seconds", "ai.no_ai_reply", "ai.system_prompt",
            "ai.vision_enabled", "ai.vision_prompt"],
     "ai_gate": ["ai_gate.mode", "ai_gate.backend", "ai_gate.base_url", "ai_gate.api_key",
-                "ai_gate.model", "ai_gate.timeout_seconds", "ai_gate.on_error",
+                "ai_gate.model", "ai_gate.timeout_seconds",
+                "ai_gate.disable_thinking", "ai_gate.on_error",
                 "ai_gate.prompt", "ai_gate.local_model", "ai_gate.local_config"],
     "reply": ["reply.require_mention", "reply.context_enabled", "reply.max_history",
               "reply.max_segment_length", "reply.max_queue_size", "reply.filter_meaningless",

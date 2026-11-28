@@ -338,6 +338,17 @@ class AIGate:
             "max_tokens": 8,             # 只要一个词
             "stream": False,
         }
+        # **关掉"思考过程"**（很重要）。
+        #
+        # 现在很多小模型（qwen3.5、deepseek-r1 等）默认会先写一大段思考再给答案。
+        # 实测 qwen3.5:0.8b 不关思考时要生成 2371 个 token、耗时 65 秒 ——
+        # 而门卫的超时只有 10 秒，等于每次判断都失败。
+        # 加上 reasoning_effort="none" 后只剩 2 个 token、约 0.2~0.4 秒。
+        #
+        # 这个字段是 OpenAI 的规范字段，但**不是所有服务商都认**。
+        # 有的会直接报 400。所以下面发送时会做容错：被拒就去掉重试一次。
+        if self._bool("disable_thinking", True):
+            payload["reasoning_effort"] = "none"
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = "Bearer " + api_key
@@ -349,16 +360,30 @@ class AIGate:
         try:
             import requests
             session = self.session or requests
-            response = session.post(
-                endpoint, headers=headers, json=payload,
-                timeout=float(self._str("timeout_seconds", "10") or 10))
+            timeout = float(self._str("timeout_seconds", "10") or 10)
+            response = session.post(endpoint, headers=headers, json=payload,
+                                    timeout=timeout)
+
+            # **服务商不认 reasoning_effort 时自动重试一次**（去掉该字段）。
+            # 认它的服务（Ollama、部分 OpenAI 兼容网关）正常走第一条路径；
+            # 不认的（返回 400）走第二条，只是会多一次请求。
+            if response.status_code == 400 and "reasoning_effort" in payload:
+                self.log.debug("服务端不接受 reasoning_effort，去掉后重试")
+                payload.pop("reasoning_effort", None)
+                response = session.post(endpoint, headers=headers, json=payload,
+                                        timeout=timeout)
+
             if response.status_code != 200:
                 self.last_error = "HTTP %s: %s" % (
                     response.status_code, (response.text or "")[:120])
                 return None
             data = response.json()
-            content = ((data.get("choices") or [{}])[0]
-                       .get("message", {}) or {}).get("content", "")
+            message_obj = ((data.get("choices") or [{}])[0].get("message", {})
+                           or {})
+            content = message_obj.get("content") or ""
+            # 有些服务把答案放在 reasoning_content 里（思考关不彻底时）
+            if not str(content).strip():
+                content = message_obj.get("reasoning_content") or ""
             decision = parse_decision(content)
             if decision is None:
                 self.last_error = "看不懂模型的回答：%r" % str(content)[:80]

@@ -36,7 +36,7 @@
 
 ## 当前状态
 
-- 程序版本：**v1.6.0**（唯一来源 `core/version.py` 的 `__version__`；
+- 程序版本：**v1.6.1**（唯一来源 `core/version.py` 的 `__version__`；
   网页侧栏/关于页/接口都从这里取）
 
 ### 常用命令
@@ -361,18 +361,18 @@ git grep --cached -n -E "gho_|sk-[A-Za-z0-9]{20,}"   # 密钥（exit 1 = 没有�
 > **本机路径**（`C:\Users\...`、`/home/...` 之类）、实例环境的操作过程、截图来源。
 > 只写「改了什么 + 为什么改 + 怎么验证」。
 
+- **2026-11-28** — **v1.6.1**：门卫支持关闭思考过程。小模型默认先写一大段思考，
+  实测 `qwen3.5:0.8b` 不关时要生成 2371 token、耗时 **65 秒**（门卫超时只 10 秒，
+  等于每次都失败）；请求里加 `reasoning_effort: "none"` 后只剩 2 token、**0.2~0.4 秒**。
+  服务商不认该字段（返回 400）会自动去掉重试；答案在 `reasoning_content` 里也能读。
+  新增配置项 `ai_gate.disable_thinking`。`test_ai_gate` 69 → 75。
+  另做了提示词对比实验（4 种写法 72%/67%/72%/50%），结论是 0.8B 的瓶颈在模型容量而非提示词。
 - **2026-11-28** — **v1.6.0**：新增「回复门卫」（`core/ai_gate.py`，判断群消息值不值得回，
   三种模式 off/observe/enforce，网页状态页有统计）；**修首页 500**
   （`url_for('static')` 因自定义路由没写 `endpoint="static"` 而报 BuildError，
   整页打不开但测试全绿 —— 已补渲染测试）；**修机器人消息被当成用户消息入库**
   （`author.bot=true` 要在落库**之前**拦）；新增 `tools/anonymize.py` + `tools/train_gate.py`。
   `test_offline` 584 / `test_static_deps` 129 / `test_ai_gate` 69。详见 CHANGELOG。
-- **2026-11-26** — 文档全面审查，修掉 5 处问题：测试项数漂移 3 处
-  （`test_offline` 575→576、`test_plugin_safety` 26→28、`test_instance_lock` 12→10）、
-  README §7 与 `plugins/README.md` 重复示例代码（改为后者唯一权威）、
-  CHANGELOG 5 处「上一轮」、`AI_INDEX` 测试章节只列 4/30 且重复列出、
-  以及本文件「不要读超 300 行」与自身冲突（已改 500 行 + 本文件例外）。
-  `test_readme_toc` 21 → **27 项**（新增测试项数校验，防复发）。详见 CHANGELOG。
 
 ---
 
