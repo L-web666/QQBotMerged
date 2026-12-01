@@ -232,6 +232,12 @@ def do_install(install_dir: str = "", force_wizard: bool = False,
                                        progress=_progress_printer())
         _finish_progress()
         _ok("下载并解压完成（sha256 %s…）" % (result.get("sha256") or "")[:12])
+        # 把 commit 短 SHA 打出来（审计 R-01 的建议）：
+        # tag 是可移动的，commit 不是 —— 事后想核对"装的到底是哪一版"，
+        # 认这个短 SHA 比认 tag 可靠。
+        if result.get("commit"):
+            _info("来源提交：%s（%s）" % (str(result["commit"])[:12],
+                                          result.get("tag") or "?"))
     except fetch.FetchError as exc:
         _finish_progress()
         _fail(str(exc))

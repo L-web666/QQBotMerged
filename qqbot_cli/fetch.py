@@ -18,9 +18,14 @@ import tarfile
 import tempfile
 import zipfile
 from typing import Callable, Dict, List, Optional, Tuple
+from urllib.parse import quote as _quote
 from urllib.parse import urljoin, urlparse
 
 from . import paths
+
+# 仓库标识：和主程序 `core/version.py` 的 REPO_SLUG 保持一致。
+# **启动器不能在安装前 import core**（那时程序还没下载），所以这里写一份。
+REPO_SLUG = "L-web666/QQBotMerged"
 
 logger = logging.getLogger("qqbot_cli")
 if not logger.handlers:
@@ -107,6 +112,85 @@ def _get_following_redirects(requests, url: str, timeout: int,
             raise FetchError("重定向缺少 Location 头：%s" % current)
         current = urljoin(current, location)
     raise FetchError("重定向次数过多（超过 %d 次）" % max_hops)
+
+
+_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# sha256 是 64 位十六进制，比 git 的 40 位 commit SHA 长 —— 两个不能混用同一个正则
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def resolve_tag_commit(tag: str, timeout: int = 30) -> str:
+    """把 tag 解析成它指向的 commit SHA（审计 R-01 的修复核心）。
+
+    **为什么必须做这件事**：GitHub 的 tag 是**可移动**的 —— 有人改了它指向，
+    `archive/<tag>.tar.gz` 就会给你另一份代码。按 commit 下载就不一样：
+    同一份字节永远对应同一个 commit。
+
+    这和应用内更新器（`core/updater.py`）用的是同一套双源校验：
+      ① refs 接口说"这个 tag 指向哪个 commit"；
+      ② 实际按 commit 下载 —— 两者必须对得上。
+
+    两种 tag 都要处理：
+      · 轻量 tag：ref 直接指向 commit；
+      · 附注 tag：ref 指向一个 `tag` 对象，里面 `object.sha` 才是 commit
+        （本项目发布用的就是附注 tag，这条分支一定会走到）。
+    """
+    ref = str(tag or "").strip()
+    if not ref:
+        raise FetchError("没有指定版本标签")
+    url = "https://api.github.com/repos/%s/git/ref/tags/%s" % (
+        REPO_SLUG, _quote(ref, safe=""))
+    requests = _requests()
+    try:
+        response = _get_following_redirects(
+            requests, url, timeout,
+            headers={"User-Agent": USER_AGENT,
+                     "Accept": "application/vnd.github+json"})
+    except FetchError:
+        raise
+    except Exception as exc:
+        raise FetchError("查询 tag %s 失败：%s" % (ref, exc))
+    if response.status_code != 200:
+        raise FetchError("查询 tag %s 失败：HTTP %s" % (ref, response.status_code))
+    try:
+        payload = response.json()
+    except Exception:
+        raise FetchError("tag %s 的信息不是合法 JSON" % ref)
+
+    target = (payload or {}).get("object") or {}
+    sha = str(target.get("sha") or "").lower()
+    if str(target.get("type") or "") == "tag":
+        # 附注 tag：再解一层，拿到真正的 commit
+        inner = "https://api.github.com/repos/%s/git/tags/%s" % (REPO_SLUG, sha)
+        try:
+            response2 = _get_following_redirects(
+                requests, inner, timeout,
+                headers={"User-Agent": USER_AGENT,
+                         "Accept": "application/vnd.github+json"})
+            annotated = response2.json()
+        except Exception as exc:
+            raise FetchError("解析附注 tag %s 失败：%s" % (ref, exc))
+        sha = str((((annotated or {}).get("object")) or {}).get("sha") or "").lower()
+
+    if not _SHA_RE.match(sha):
+        raise FetchError("解析 tag %s 的 commit 失败（拿到 %r）" % (ref, sha))
+    return sha
+
+
+def release_digest(release: Dict) -> str:
+    """从 release 的 assets 里找官方给的 sha256（GitHub 的 `digest` 字段）。
+
+    找得到就返回 `sha256:xxx` 里的 xxx；找不到返回空串。
+    有了它，`verify_sha256()` 就有"可信基准"可比对，不再是死代码。
+    """
+    for asset in (release.get("assets") or []):
+        digest = str((asset or {}).get("digest") or "")
+        if digest.startswith("sha256:"):
+            value = digest.split(":", 1)[1].strip().lower()
+            # 这里必须是 64 位（sha256），不是 40 位（git commit）
+            if _SHA256_RE.match(value):
+                return value
+    return ""
 
 
 def list_releases(timeout: int = 30) -> List[Dict]:
@@ -466,11 +550,33 @@ def _extract_zip(archive: str, target_dir: str) -> None:
 # ---------------------------------------------------------------- 安装
 def install_release(release: Dict, install_dir: str,
                     progress: Optional[Callable[[str, int, int], None]] = None) -> Dict:
-    """下载并解压某个发布到 install_dir。返回 {tag, sha256, commit}。"""
-    archive_url = release.get("tarball") or release.get("zipball") or ""
-    if not archive_url:
-        raise FetchError("这个发布没有提供源码包")
+    """下载并解压某个发布到 install_dir。返回 {tag, sha256, commit}。
+
+    **按 commit 下载，不按 tag**（审计 R-01）：
+
+    GitHub 的 tag 是可移动的。如果按 `archive/<tag>.tar.gz` 下载，
+    tag 被改指向另一份代码时，这里会**照装不误** —— 而主程序自己的
+    "检查更新"是按 commit 下载的，两条安装路径的信任强度就不一致了。
+
+    现在改成：
+      ① 先用 refs 接口问"这个 tag 指向哪个 commit"；
+      ② 再按**那个 commit** 下载 —— 拿到的字节由 commit 决定；
+      ③ 拿不到 commit 就直接失败，不退回按 tag 下载。
+    这与 `core/updater.py` 的双源校验是同一套逻辑。
+    """
+    tag = str(release.get("tag") or "").strip()
+    if not tag:
+        raise FetchError("这个发布没有版本标签")
     os.makedirs(install_dir, exist_ok=True)
+
+    if progress:
+        progress("resolving", 0, 0)
+    commit = resolve_tag_commit(tag)
+
+    # 按 commit 下载：同一份字节永远对应同一个 commit
+    archive_url = "https://codeload.github.com/%s/tar.gz/%s" % (REPO_SLUG, commit)
+    _check_host(archive_url)
+
     # **下载缓冲放在安装目录里，而不是系统临时目录**：
     # 有些环境（企业机器、容器、受限的 %TEMP%）临时目录不可写，
     # 用临时目录会让安装直接失败；安装目录我们能确定是可写的。
@@ -491,10 +597,13 @@ def install_release(release: Dict, install_dir: str,
                 progress("downloading", done, total)
 
         digest = download(archive_url, archive, progress=_tick)
+        # 有官方 digest 就比对（不一致直接抛错、不安装）。
+        # 没有的话 check_digest 返回 "skipped" —— 按 commit 下载已经锁定了内容。
+        check_digest(archive, release)
         if progress:
             progress("extracting", 0, 0)
         extract(archive, install_dir)
-        return {"tag": release.get("tag") or "", "sha256": digest, "commit": ""}
+        return {"tag": tag, "sha256": digest, "commit": commit}
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
@@ -506,3 +615,29 @@ def verify_sha256(path: str) -> str:
         for block in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def check_digest(archive: str, release: Dict) -> str:
+    """有官方 `digest` 时核对一遍，返回 "ok"/"mismatch"/"skipped"。
+
+    **为什么以前 `verify_sha256` 是死代码**（审计 R-01）：
+    它把哈希算出来了，但**没有任何可信基准去比对** —— 算出来的值只用来
+    在界面上显示前 12 位。等于"量了尺寸但没有标尺"。
+
+    现在从 GitHub release 的 asset `digest` 字段取基准：
+      · 有 digest → 比对，不一致**直接拒绝安装**；
+      · 没有 digest（这个项目的 release 目前只有源码包，没有 asset）→
+        返回 "skipped"，**不算失败**：按 commit 下载本身已经锁定了内容。
+    """
+    expected = release_digest(release)
+    if not expected:
+        return "skipped"
+    actual = verify_sha256(archive)
+    if actual != expected:
+        raise FetchError(
+            "下载内容校验不通过，已拒绝安装。\n"
+            "  期望 sha256：%s\n"
+            "  实际 sha256：%s\n"
+            "  这通常意味着下载被劫持或镜像内容有问题。"
+            % (expected, actual))
+    return "ok"

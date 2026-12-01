@@ -36,7 +36,7 @@
 
 ## 当前状态
 
-- 程序版本：**v1.7.0**（唯一来源 `core/version.py` 的 `__version__`；
+- 程序版本：**v1.7.1**（唯一来源 `core/version.py` 的 `__version__`；
   网页侧栏/关于页/接口都从这里取）
 
 ### 常用命令
@@ -325,16 +325,15 @@ git grep --cached -n -E "gho_|sk-[A-Za-z0-9]{20,}"   # 密钥（exit 1 = 没有�
   或对健康/家庭/年龄/收入做可选自动替换。
   **建议**：真要做时再定 —— 改成默认阻止会打断正常流程。
 
-- [ ] **NEW6-02（P2，启动器校验强度）**：`qqbot_cli/fetch.py` 的 `verify_sha256()`
-  **定义了但没有任何调用点**，且 `commit` 字段恒为空串 —— 即启动器按 **tag** 下载，
-  没有复用应用内更新器那套 "tag→commit 双源校验"。
-  **不修的影响**：理论风险，实际很难触发 —— 需要攻击者先拿到本仓库的写权限
-  （能改 tag 就等于拿到了 GitHub 账号）。启动器已有的防护仍在：
-  主机白名单、逐成员路径检查、真实路径包含性、符号链接父目录拒绝、体积上限。
-  **修法**：把更新器的 `resolve_tag_commit()` + 按 commit 下载抽成共享模块，
-  启动器直接复用；`verify_sha256` 要么接 GitHub release asset 的 `digest` 比对，
-  要么删掉以免误以为有校验。**顺便**在 `cli.py` 安装完成后打印 commit 短 SHA。
-  **成本**：中等，要动 fetch/updater 两个模块 + 测试。
+- [x] **NEW6-02 / R-01（P2，启动器校验强度）** — **v1.7.1 已修**：
+  启动器改为**按 commit 下载**（`fetch.resolve_tag_commit()`）；
+  `verify_sha256()` 接上了 GitHub asset 的 `digest` 比对
+  （`check_digest()`，不一致直接拒绝安装）；安装完成打印 commit 短 SHA。
+  **维护提醒**：`core/updater.py` 与 `qqbot_cli/fetch.py` **各有自己的一份实现** ——
+  启动器不能在安装前 import `core`（那时程序还没下载），所以只能各写一份。
+  改其中一套的校验逻辑时**记得同步另一套**，否则两边强度又会拉开。
+  另一个坑：sha256 是 **64 位**、git commit 是 **40 位**，
+  两个正则不能混用（曾经混用导致 digest 被静默丢弃）。
 
 ---
 
@@ -394,6 +393,12 @@ git grep --cached -n -E "gho_|sk-[A-Za-z0-9]{20,}"   # 密钥（exit 1 = 没有�
 > **本机路径**（`C:\Users\...`、`/home/...` 之类）、实例环境的操作过程、截图来源。
 > 只写「改了什么 + 为什么改 + 怎么验证」。
 
+- **2026-12-02** — **v1.7.1**：修第七轮审计唯一的实质未修项 **R-01** ——
+  启动器原来按**可移动的 tag** 下载（`commit` 恒为空、`verify_sha256` 是死代码），
+  和应用内更新器的「tag→commit 双源校验」强度不一致。
+  现在改为 `resolve_tag_commit()` 解析后**按 commit 下载**，
+  `check_digest()` 接 GitHub asset 的 `digest` 比对（不一致拒绝安装），
+  安装完成打印 commit 短 SHA。端到端实测跑通真实安装。`test_launcher` 91 → 106。
 - **2026-12-01** — **v1.7.0**：修 3 个 P1 —— 门卫请求在限速之前（加三层独立闸：
   每分钟/每小时/每天，超限返回 None 不吞消息）、门卫 **pickle 改 JSON**（旧 .pkl 拒绝加载，
   `train_gate.py` 加 `--convert`）、云同步临时文件**不可预测名 + O_EXCL 排他创建**
@@ -402,12 +407,6 @@ git grep --cached -n -E "gho_|sk-[A-Za-z0-9]{20,}"   # 密钥（exit 1 = 没有�
   启动器 pip 检查改为拦截（`--skip-pip-check` 逃生门、版本读不出也 fail closed）、
   **启动器可给主程序传参数**（`qqbot run -- --port 555` 或 `qqbot --with-args` 交互询问）。
   `test_ai_gate` 86 / `test_launcher` 91 / `test_token_page` 28 / DOM 全绿。详见 CHANGELOG。
-- **2026-11-28** — **v1.6.1**：门卫支持关闭思考过程。小模型默认先写一大段思考，
-  实测 `qwen3.5:0.8b` 不关时要生成 2371 token、耗时 **65 秒**（门卫超时只 10 秒，
-  等于每次都失败）；请求里加 `reasoning_effort: "none"` 后只剩 2 token、**0.2~0.4 秒**。
-  服务商不认该字段（返回 400）会自动去掉重试；答案在 `reasoning_content` 里也能读。
-  新增配置项 `ai_gate.disable_thinking`。`test_ai_gate` 69 → 75。
-  另做了提示词对比实验（4 种写法 72%/67%/72%/50%），结论是 0.8B 的瓶颈在模型容量而非提示词。
 
 ---
 

@@ -560,6 +560,73 @@ def main():
         _cli.os.path.exists = _orig_exists2
         runner.read_marker = _orig_marker2
 
+    # ============ R-01：按 commit 下载，不按 tag
+    # （第七轮审计唯一未修的实质问题）
+    print("\n[R] 启动器按 commit 下载（不按可移动的 tag）")
+    import inspect as _ins
+    _fetch_src = _ins.getsource(fetch)
+    _install_src = _ins.getsource(fetch.install_release)
+
+    check("install_release 会先解析 tag → commit",
+          "resolve_tag_commit(tag)" in _install_src, "")
+    check("下载地址用 commit 而不是 tag",
+          "codeload.github.com/%s/tar.gz/%s" in _install_src and
+          "commit)" in _install_src, "")
+    check("不再直接用 release 里的 tag tarball",
+          'release.get("tarball")' not in _install_src, "")
+    check("拿不到 commit 就失败（不退回按 tag 下载）",
+          "raise FetchError" in _install_src, "")
+
+    print("\n[R2] verify_sha256 不再是死代码")
+    check("有 release_digest 做可信基准",
+          hasattr(fetch, "release_digest"), "")
+    check("有 check_digest 做比对", hasattr(fetch, "check_digest"), "")
+    check("install_release 里真的调了 check_digest",
+          "check_digest(archive, release)" in _install_src, "")
+
+    # 用一个临时文件验证比对逻辑（不需要联网）
+    import tempfile as _tf
+    import hashlib as _hl
+    _tmpf = _tf.NamedTemporaryFile(delete=False)
+    _tmpf.write(b"hello qqbot")
+    _tmpf.close()
+    try:
+        _real = fetch.verify_sha256(_tmpf.name)
+        check("sha256 是 64 位十六进制", len(_real) == 64 and
+              all(c in "0123456789abcdef" for c in _real), _real[:16] + "…")
+
+        check("没有 digest 字段时跳过校验（不算失败）",
+              fetch.check_digest(_tmpf.name, {}) == "skipped", "")
+
+        check("digest 匹配时通过",
+              fetch.check_digest(_tmpf.name,
+                                 {"assets": [{"digest": "sha256:" + _real}]}) == "ok", "")
+
+        try:
+            fetch.check_digest(_tmpf.name,
+                               {"assets": [{"digest": "sha256:" + "0" * 64}]})
+            check("digest 不匹配时拒绝安装", False, "居然通过了")
+        except fetch.FetchError as _exc:
+            check("digest 不匹配时拒绝安装", "校验不通过" in str(_exc), "")
+
+        check("release_digest 能读出 sha256",
+              fetch.release_digest({"assets": [{"digest": "sha256:" + _real}]}) == _real, "")
+        check("release_digest 忽略非 sha256 的 digest",
+              fetch.release_digest({"assets": [{"digest": "md5:abc"}]}) == "", "")
+        # **40 位的 git commit SHA 不能当成 sha256**（曾经混用过同一个正则）
+        check("release_digest 不把 40 位 commit 当 sha256",
+              fetch.release_digest({"assets": [{"digest": "sha256:" + "a" * 40}]}) == "", "")
+    finally:
+        try:
+            os.remove(_tmpf.name)
+        except OSError:
+            pass
+
+    print("\n[R3] 装上之后会打印 commit 短 SHA")
+    _cli_src = _ins.getsource(_cli.do_install)
+    check("安装完成时显示来源提交",
+          "来源提交" in _cli_src and "result[\"commit\"]" in _cli_src, "")
+
     print("\n" + "=" * 70)
     print(f"  通过 {len(PASSED)} 项，失败 {len(FAILED)} 项")
     for name, detail in FAILED:
