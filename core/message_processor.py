@@ -442,7 +442,12 @@ class MessageProcessor:
         except Exception as exc:
             self.log.debug("门卫取上下文失败（不带上下文继续）：%s", exc)
 
-        decision = gate.judge(content, history)
+        # scope 粒度：机器人 + 会话 + 发送者。
+        # 门卫自己按这个维度限速（审计 AIGATE-001）——
+        # 单个人狂刷会被闸住，但不影响群里的其他人。
+        scope = "%s:%s:%s" % (bot_id, context_openid,
+                              message.get("user_openid") or "")
+        decision = gate.judge(content, history, scope=scope)
 
         if decision is None:
             # 判断失败：按配置决定。默认当"该回"，避免模型挂了机器人就哑了。

@@ -91,7 +91,13 @@ def main():
         body = response.get_data(as_text=True)
         check("返回 200", response.status_code == 200, str(response.status_code))
         check("是完整的后台页面", "boot-data" in body, "")
-        check("带上版本号", "1.3." in body, "")
+        # **不要硬编码版本号**：以前写的是 `"1.3." in body`，
+        # 项目升到 1.6 之后这条必然失败（审查 v6 的 NEW6-04 就是这么发现的）。
+        # 改成读实际版本号来断言，升级版本时这条测试自动跟着走。
+        from core.version import __version__ as _ver
+        check("带上了当前版本号 %s" % _ver,
+              _ver in body or ("v" + _ver) in body,
+              "页面里没找到 %s" % _ver)
 
         print("\n[A4] 前端路由回落（404 那条路）不能绕过")
         response = client.get("/some/route")
@@ -142,20 +148,30 @@ def main():
         check("空令牌返回空串", "M3: ''" in out, "")
         check("打码结果不含完整令牌", TOKEN not in out, "")
 
-        print("\n[B2] 源码层面：令牌跟在「网页后台已就绪」这一行")
+        print("\n[B2] 令牌只出现在控制台，日志文件里是打码的")
         source = open(os.path.join(PROJECT, "run.py"), encoding="utf-8").read()
-        # 只禁"启动后每个版本都打印地址框"的那种 print。
-        # `ensure_access_token()` 里首次生成令牌时的 print 属于另一回事（只在新生成时出现）。
-        startup_print = re.search(
-            r'print\([^)]*?token=%s', source.split("def main()")[-1])
-        check("启动流程里不再有单独打印带令牌地址的 print",
-              startup_print is None,
-              startup_print.group(0) if startup_print else "")
+        main_src = source.split("def main()")[-1]
+        # **日志行不能带完整令牌**（审计 NEW6-01）：
+        # 日志是最容易被"发给别人排障"的东西，完整令牌进了日志就跟着出去了。
+        log_line = re.search(r'log\.info\("网页后台已就绪：[^"]*"', main_src)
+        check("找到了启动日志行", log_line is not None, "")
+        if log_line:
+            # 日志调用跨两行：第一行是格式串，第二行是参数（base_url, _masked）
+            chunk = main_src[log_line.start():log_line.start() + 300]
+            check("日志参数用的是打码后的变量",
+                  ", _masked)" in chunk,
+                  chunk.splitlines()[-1][:70] if chunk else "")
+            check("调用了 _mask_token 打码",
+                  "_mask_token(token)" in main_src, "")
+            check("日志行里没有裸的完整令牌格式化",
+                  "%s?token=%s\", base_url, token)" not in main_src, "")
+        # 控制台（print）带完整令牌 —— 终端输出易失，且本来就是你自己的屏幕
+        check("控制台仍然打印完整地址",
+              re.search(r'print\("  网页后台：%s\?token=%s"', main_src) is not None, "")
+        check("有 --show-token 可以按需重看",
+              "--show-token" in source and 'get_path("web.token"' in source, "")
         check("不再打印「后台访问地址」框",
               "后台访问地址" not in source, "")
-        check("日志行里带入令牌",
-              re.search(r'log\.info\("网页后台已就绪：%s\?token=%s"', source) is not None,
-              "")
         check("无令牌时仍打印普通地址",
               re.search(r'log\.info\("网页后台已就绪：%s"', source) is not None, "")
     finally:

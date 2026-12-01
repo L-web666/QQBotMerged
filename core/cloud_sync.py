@@ -34,6 +34,74 @@ D1_ENDPOINT = "https://api.cloudflare.com/client/v4/accounts/{account}/d1/databa
 # 我们自己的 value 格式前缀。加上它以后，读到"没有前缀"的值就知道是别的程序写的。
 VALUE_PREFIX = "b64:"
 _BASE64_RE = re.compile(r"^[A-Za-z0-9+/]*={0,2}$")
+
+
+def _safe_temp_path(target: str) -> str:
+    """为 target 生成一个安全的临时文件路径（审计 CLOUDSYNC-TMP-001）。
+
+    **原来的写法 `tmp = target + ".tmp"` 有问题**：
+    临时文件名是可预测的，如果同步目录里已经存在一个叫
+    `xxx.tmp` 的符号链接（指向程序目录之外的文件），
+    `open(tmp, "wb")` 会**跟着链接写到外部目标**，
+    随后的 `os.replace()` 又把链接本身挪成正式文件 —— 两道目录边界校验形同虚设。
+
+    这里做三件事：
+      ① **文件名不可预测**：用 `target` 的哈希 + 随机后缀，
+         攻击者没法提前摆好同名链接；
+      ② **排他创建**（`O_CREAT | O_EXCL`）：文件已存在就直接失败，
+         哪怕真撞了也**不会写进去**；
+      ③ **不跟随符号链接**：POSIX 加 `O_NOFOLLOW`；
+         Windows 上 `O_EXCL` 已能拒绝已存在的重解析点，
+         创建后再用 `lstat` 复核一次（防竞态）。
+
+    返回已创建（且已校验）的文件路径，调用方负责写入和清理。
+    """
+    import uuid
+
+    digest = hashlib.sha256(os.path.abspath(target).encode("utf-8")).hexdigest()[:12]
+    tmp = "%s.%s.%s.tmp" % (target, digest, uuid.uuid4().hex[:8])
+
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    # O_NOFOLLOW：如果最后一段已经是符号链接，直接报错而不是跟进去
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        # 复核：确认落下来的确实是个普通文件（不是链接 / 设备 / 目录）。
+        # O_EXCL 已经保证了"是我们新建的"，这里再查一次防 TOCTOU。
+        st = os.lstat(tmp)
+        import stat as _stat
+        if not _stat.S_ISREG(st.st_mode):
+            raise OSError("临时文件不是普通文件：%s" % tmp)
+        if hasattr(st, "st_nlink") and os.name != "nt" and st.st_nlink > 1:
+            raise OSError("临时文件有多个硬链接：%s" % tmp)
+    finally:
+        os.close(fd)
+    return tmp
+
+
+def _write_atomic(target: str, blob: bytes):
+    """安全地把 blob 写到 target：先写不可预测的临时文件，再原子替换。
+
+    失败时**一定清理临时文件**，不留垃圾。
+    """
+    tmp = _safe_temp_path(target)
+    try:
+        with open(tmp, "wb") as handle:
+            handle.write(blob)
+        # 替换前再确认一次临时文件还是普通文件
+        import stat as _stat
+        if not _stat.S_ISREG(os.lstat(tmp).st_mode):
+            raise OSError("临时文件在写入过程中被替换：%s" % tmp)
+        os.replace(tmp, target)
+        tmp = ""
+    finally:
+        if tmp and os.path.exists(tmp) and not os.path.islink(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
 # 文本类文件：解码后必须是合法 UTF-8（.json 还必须是合法 JSON）才允许覆盖本地
 TEXT_SUFFIXES = (".json", ".txt", ".md", ".log", ".ini", ".cfg", ".csv", ".py", ".js",
                  ".html", ".css", ".xml", ".yaml", ".yml")
@@ -609,10 +677,7 @@ class CloudSync:
                 self._note_skip(rel)
                 return "skip"
             os.makedirs(os.path.dirname(full) or paths.BASE_DIR, exist_ok=True)
-            tmp = full + ".tmp"
-            with open(tmp, "wb") as handle:
-                handle.write(blob)
-            os.replace(tmp, full)
+            _write_atomic(full, blob)
             self._note_success(rel)
             if fmt == "text":
                 self.log.info("已从云端恢复 %s（%d 字节，旧程序的明文格式）", rel, len(blob))

@@ -300,6 +300,19 @@ def main():
         builtins.input = original_input
 
     print("\n[E3] 记住装在哪（下次不带 --dir 也能启动）")
+    # **必须隔离环境**：`_state_files()` 会按优先级读 %APPDATA% / ~ / 安装目录，
+    # 开发机上只要真装过启动器，前两处就有一份指向真实安装目录的记录，
+    # 而那个目录真实存在 —— 于是测试读到的是它，不是我们刚写进去的临时目录。
+    # 这不是产品缺陷（用户装过就该被记住），是测试没把环境隔离干净。
+    _saved_env = {k: os.environ.get(k) for k in
+                  ("APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "HOME", "USERPROFILE")}
+    _isolated_home = os.path.join(work, "fakehome")
+    os.makedirs(_isolated_home, exist_ok=True)
+    os.environ["APPDATA"] = os.path.join(_isolated_home, "AppData", "Roaming")
+    os.environ["LOCALAPPDATA"] = os.path.join(_isolated_home, "AppData", "Local")
+    os.environ["XDG_CONFIG_HOME"] = os.path.join(_isolated_home, ".config")
+    os.environ["HOME"] = _isolated_home
+    os.environ["USERPROFILE"] = _isolated_home
     try:
         remember_target = os.path.join(work, "remembered")
         os.makedirs(remember_target, exist_ok=True)
@@ -326,11 +339,15 @@ def main():
         check("确实有一处落盘", len(landed) >= 1, str(landed))
 
         # **带 install_dir 时一定能读回来**（这就是"下次启动"实际用的路径）
+        got = paths.remembered_install_dir(remember_target)
         check("传 install_dir 能读回来",
-              paths.remembered_install_dir(remember_target) == remember_target,
-              paths.remembered_install_dir(remember_target))
+              os.path.normcase(os.path.abspath(got)) ==
+              os.path.normcase(os.path.abspath(remember_target)),
+              got)
         check("resolve 用它",
-              paths.resolve_install_dir(remember_target) == remember_target,
+              os.path.normcase(os.path.abspath(
+                  paths.resolve_install_dir(remember_target))) ==
+              os.path.normcase(os.path.abspath(remember_target)),
               paths.resolve_install_dir(remember_target))
 
         override = os.path.join(work, "override")
@@ -350,6 +367,12 @@ def main():
                 os.remove(one)
             except OSError:
                 pass
+        # 恢复刚才为了隔离而改掉的环境变量
+        for _key, _old in _saved_env.items():
+            if _old is None:
+                os.environ.pop(_key, None)
+            else:
+                os.environ[_key] = _old
         # 注意：这里不删 work，[E4] 还要用；最后统一清理
 
     print("\n[E4] 向导被取消时仍要记成「已安装」（否则下次会重新下载）")
@@ -392,6 +415,150 @@ def main():
         check("取消流程没抛异常", False, str(exc))
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+    # ============ 把参数传给主程序（qqbot run -- --port 555）
+    print("\n[P] 启动器把参数透传给 run.py")
+    from qqbot_cli import cli as _cli
+
+    _parser = _cli.build_parser()
+
+    def _split(argv):
+        _args, _rest = _parser.parse_known_args(argv)
+        return _args, _rest
+
+    a, rest = _split(["run", "--", "--port", "555"])
+    check("`--` 之后的参数原样留下", rest == ["--port", "555"], repr(rest))
+
+    a, rest = _split(["run", "--port", "555"])
+    check("不写 `--` 也能用", rest == ["--port", "555"], repr(rest))
+
+    a, rest = _split(["--dir", "D:/bot", "run", "--", "--port", "777"])
+    check("启动器自己的 --dir 被吃掉", a.install_dir == "D:/bot", str(a.install_dir))
+    check("只把 --port 777 留给主程序", rest == ["--port", "777"], repr(rest))
+
+    a, rest = _split(["run", "--", "--host", "0.0.0.0", "--port", "9000"])
+    check("多个参数按顺序保留", rest == ["--host", "0.0.0.0", "--port", "9000"],
+          repr(rest))
+
+    a, rest = _split(["run"])
+    check("不传参数时为空列表", rest == [], repr(rest))
+
+    a, rest = _split(["run", "--", "--upgrade"])
+    check("`--` 之后的 --upgrade 归主程序", rest == ["--upgrade"], repr(rest))
+    check("启动器自己的 --upgrade 仍是 False", a.upgrade is False, str(a.upgrade))
+
+    # 各层都要把参数接力传下去，少一层就断在这儿
+    import inspect as _inspect
+    check("runner.launch 会把 extra_args 拼进命令",
+          "list(extra_args or [])" in _inspect.getsource(runner.launch), "")
+    check("do_run 会把 extra 交给 launch",
+          "runner.launch(install_dir, python, extra)" in
+          _inspect.getsource(_cli.do_run), "")
+    check("do_install 也能透传（装完自动启动时生效）",
+          "do_run(install_dir, extra=extra_args" in
+          _inspect.getsource(_cli.do_install), "")
+
+    # 帮助里必须写明怎么传，否则用户根本不知道有这个能力
+    import io as _io
+    import contextlib as _ctx
+    _buf = _io.StringIO()
+    with _ctx.redirect_stdout(_buf):
+        try:
+            _parser.parse_args(["--help"])
+        except SystemExit:
+            pass
+    _help = _buf.getvalue()
+    check("帮助里写了 `qqbot run -- --port 555`",
+          "qqbot run -- --port" in _help, "")
+    check("帮助里写了 --with-args 的用法",
+          "--with-args" in _help and "qqbot --with-args" in _help, "")
+
+    # ============ --with-args：启动前询问要传什么
+    print("\n[Q] --with-args 交互式输入参数")
+    import builtins as _builtins
+    _orig_input = _builtins.input
+
+    def _feed(value):
+        _builtins.input = lambda prompt="": value
+
+    _SPLIT_CASES = [
+        ("--port 555", ["--port", "555"]),
+        ("--host 0.0.0.0 --port 9000", ["--host", "0.0.0.0", "--port", "9000"]),
+        ("", []),
+        ("   ", []),
+        # 引号包住的路径要作为一整段，且引号被去掉
+        ('--dir "C:/my bot" run', ["--dir", "C:/my bot", "run"]),
+        ("--x 'a b'", ["--x", "a b"]),
+    ]
+    try:
+        for raw, expect in _SPLIT_CASES:
+            _feed(raw)
+            got = _cli._ask_extra_args()
+            check("切分 %r" % raw, got == expect, "得到 %r" % (got,))
+
+        # 异常输入不能让用户卡死
+        def _raise_eof(prompt=""):
+            raise EOFError()
+        _builtins.input = _raise_eof
+        check("按 Ctrl+D（EOF）返回空列表", _cli._ask_extra_args() == [], "")
+
+        def _raise_kb(prompt=""):
+            raise KeyboardInterrupt()
+        _builtins.input = _raise_kb
+        check("按 Ctrl+C 返回空列表", _cli._ask_extra_args() == [], "")
+    finally:
+        _builtins.input = _orig_input
+
+    print("\n[Q2] 带与不带 --with-args 的行为差异")
+    _orig_launch = runner.launch
+    _orig_installed2 = runner.is_installed
+    _orig_venv2 = _cli.paths.venv_python
+    _orig_exists2 = _cli.os.path.exists
+    _orig_marker2 = runner.read_marker
+    _captured = {}
+
+    def _fake_launch(install_dir, python, extra_args=None):
+        _captured["extra"] = extra_args
+        return 0
+
+    runner.launch = _fake_launch
+    runner.is_installed = lambda d: True
+    _cli.paths.venv_python = lambda d: "fake_python"
+    _cli.os.path.exists = lambda p: True
+    runner.read_marker = lambda d: {"tag": "test"}
+
+    def _should_not_ask(prompt=""):
+        raise AssertionError("不该问用户")
+
+    try:
+        # 不带 --with-args：一个提示都不该弹
+        _captured.clear()
+        _builtins.input = _should_not_ask
+        _cli.do_run("X:/fake", extra=None, ask_args=False)
+        check("不带 --with-args 时不弹提示", "extra" in _captured,
+              repr(_captured))
+
+        # 带 --with-args：会问，答案传下去
+        _captured.clear()
+        _feed("--port 7777")
+        _cli.do_run("X:/fake", extra=None, ask_args=True)
+        check("带 --with-args 时把输入传下去了",
+              _captured.get("extra") == ["--port", "7777"],
+              repr(_captured.get("extra")))
+
+        # 已经用 `-- 参数` 写了的，不再重复问
+        _captured.clear()
+        _builtins.input = _should_not_ask
+        _cli.do_run("X:/fake", extra=["--check"], ask_args=True)
+        check("已有显式参数时不再追问",
+              _captured.get("extra") == ["--check"], repr(_captured.get("extra")))
+    finally:
+        _builtins.input = _orig_input
+        runner.launch = _orig_launch
+        runner.is_installed = _orig_installed2
+        _cli.paths.venv_python = _orig_venv2
+        _cli.os.path.exists = _orig_exists2
+        runner.read_marker = _orig_marker2
 
     print("\n" + "=" * 70)
     print(f"  通过 {len(PASSED)} 项，失败 {len(FAILED)} 项")

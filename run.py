@@ -655,7 +655,25 @@ def main() -> int:
                         help="允许「非本机监听 + 无令牌」这种全开放组合（默认拒绝启动，不推荐）")
     parser.add_argument("--allow-no-token", action="store_true",
                         help="允许在没有令牌、且自动生成失败时继续启动（后台将无鉴权，不推荐）")
+    parser.add_argument("--show-token", action="store_true",
+                        help="打印完整的网页访问令牌后退出（日志文件里只存打码版本，"
+                             "用这个命令按需查看）")
     args = parser.parse_args()
+
+    if args.show_token:
+        # 日志里令牌是打码的（防止"把日志发给别人排障"时泄露），
+        # 需要完整令牌时用这条命令 —— 它读配置、打一次、直接退出，不启动服务。
+        paths.ensure_dirs()
+        _cfg = load_config(args.config or None)
+        _token = str(_cfg.get_path("web.token", default="") or "").strip()
+        _host = str(_cfg.get_path("web.host", default="127.0.0.1") or "127.0.0.1")
+        _port = int(_cfg.get_path("web.port", default=8666) or 8666)
+        _shown = "127.0.0.1" if _host in ("0.0.0.0", "::") else _host
+        if not _token:
+            print("当前没有设置令牌（web.token 为空 = 不校验）。")
+        else:
+            print("网页后台：http://%s:%s/?token=%s" % (_shown, _port, _token))
+        return 0
 
     if args.check:
         return self_check(args.config)
@@ -763,18 +781,25 @@ def main() -> int:
         else:
             shown_host = host
 
-        # 启动日志里**不再输出令牌**：URL 里的令牌会留在浏览器历史、终端回滚、
-        # 截图和反向代理日志里（审计 SEC-10）。
-        # 启动日志里**不再单独打印带令牌的地址框**（之前的四行 ▔ 很占版面），
-        # 令牌直接跟在这一行后面，复制整行即可用。
-        # 注意：这一步走的是 logger，所以**日志文件里也会有令牌** —— 这是明确的选择：
-        # 令牌本来就写在 config.json 里，日志也是本机文件；为了"复制方便"而牺牲
-        # "日志不含令牌"这条，已在 README 里注明。
+        # 启动时把访问地址打出来，但要**区分控制台和日志文件**：
+        #   · 控制台（print）：带完整令牌，方便复制 —— 终端输出是易失的，
+        #     关掉窗口就没了，而且排障时本来就是你自己的屏幕；
+        #   · 日志文件（logger）：令牌**打码**（`abc…xyz`）——
+        #     日志是最容易被"发给别人看"的东西（群里求助、提 issue），
+        #     上一版把完整令牌写进日志，等于把这个常见操作变成了泄密路径。
+        # 想再看完整令牌：`python run.py --show-token`。
         base_url = "http://%s:%s/" % (shown_host, port)
         if token:
-            log.info("网页后台已就绪：%s?token=%s", base_url, token)
+            _masked = _mask_token(token)
+            log.info("网页后台已就绪：%s?token=%s（完整令牌见控制台，或用 --show-token 查看）",
+                     base_url, _masked)
         else:
             log.info("网页后台已就绪：%s", base_url)
+        if token:
+            print("")
+            print("  网页后台：%s?token=%s" % (base_url, token))
+            print("  （这一行只显示在控制台；日志文件里的令牌是打码的）")
+            print("")
         if not token and host in ("127.0.0.1", "localhost", "::1"):
             log.info("（仅本机可访问，未设置令牌）")
 

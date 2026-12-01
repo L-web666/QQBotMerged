@@ -158,11 +158,20 @@ class LocalGate:
         if self._load_error:
             return False
         try:
-            import pickle
             with open(self.config_path, "r", encoding="utf-8") as fh:
                 self._config = json.load(fh)
-            with open(self.model_path, "rb") as fh:
-                self._clf = pickle.load(fh)
+            # **不再用 pickle.load**（审计 AIGATE-002）。
+            #
+            # pickle 反序列化等于执行文件里的任意代码 —— 加载一个别人给的
+            # `.pkl` 就等于运行对方的程序。而门卫模型本来就是"从网上下一个
+            # 训好的模型"这种用法，风险是实实在在的。
+            #
+            # 现在只认两种格式：
+            #   ① 新版 `.json`（只有 coef/intercept 几个浮点数）—— 推荐
+            #   ② 旧版 `.pkl` 会被**直接拒绝**，并给出转换提示
+            # 这样"下载别人的模型"最多让门卫判错，不会变成任意代码执行。
+            weights = self._read_weights()
+            self._clf = weights
             from sentence_transformers import SentenceTransformer
             self._model = SentenceTransformer(self._config["base_model"])
 
@@ -172,7 +181,7 @@ class LocalGate:
             # 模型权重里有 n_features_in_，直接跟基座的实际维度比。
             expected = self._config.get("dim")
             actual = self._embedding_dim(self._model)
-            trained = getattr(self._clf, "n_features_in_", None)
+            trained = weights.get("dim")
             if expected and actual and int(expected) != int(actual):
                 raise RuntimeError(
                     "基座维度对不上：模型是按 %s 维训练的，但 %s 输出 %s 维。"
@@ -192,14 +201,44 @@ class LocalGate:
             self.log.error("本地门卫模型加载失败：%s", exc)
             return False
 
+    def _read_weights(self) -> Dict[str, Any]:
+        """读出分类器权重（不执行任何代码）。
+
+        只认 `.json`：里面是 `coef`（一维数组）、`intercept`、`dim` 三个字段，
+        全是最普通的数字，**读它最多读到一堆数字，不可能执行代码**。
+
+        旧版 `.pkl` 会被明确拒绝，并告诉用户怎么转换 —— 因为一旦用
+        `pickle.load` 打开它，就等于执行了写这个文件的人的程序。
+        """
+        path = self.model_path
+        if not path or not os.path.isfile(path):
+            raise RuntimeError("模型文件不存在：%s" % path)
+        if path.lower().endswith((".pkl", ".pickle")):
+            raise RuntimeError(
+                "不支持旧的 .pkl 模型文件（加载它会执行任意代码，有安全风险）。"
+                "请用新版的 tools/train_gate.py 重新训练，它会产出 .json。"
+                "已有的 .pkl 可以用 tools/train_gate.py --convert <旧.pkl> 转换。")
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict) or "coef" not in data:
+            raise RuntimeError("模型文件格式不对：缺少 coef（应为本工具训练出的 .json）")
+        coef = data["coef"]
+        if not isinstance(coef, list) or not coef:
+            raise RuntimeError("模型文件的 coef 不是非空数组")
+        return data
+
     def decide(self, text: str) -> Optional[float]:
         """返回"该回"的概率（0~1）；失败返回 None。"""
         if not self._ensure_loaded():
             return None
         try:
-            vec = self._model.encode([text], normalize_embeddings=True)
-            prob = float(self._clf.predict_proba(vec)[0][1])
-            return prob
+            vec = self._model.encode([text], normalize_embeddings=True)[0]
+            # 纯 numpy 做点积 + sigmoid，不再依赖 sklearn 的 predict_proba
+            import numpy as np
+            coef = np.asarray(self._clf["coef"], dtype=float).ravel()
+            intercept = float(self._clf.get("intercept", 0.0))
+            z = float(np.dot(vec, coef) + intercept)
+            return 1.0 / (1.0 + np.exp(-z))
         except Exception as exc:
             self.log.error("本地门卫判断失败：%s", exc)
             return None
@@ -226,7 +265,12 @@ class AIGate:
         self.session = session
         self._local: Optional[LocalGate] = None
         self.last_error = ""
-        self.stats = {"asked": 0, "yes": 0, "no": 0, "failed": 0}
+        self.stats = {"asked": 0, "yes": 0, "no": 0, "failed": 0,
+                      "throttled": 0}
+        # 限速/预算用的窗口（见 _allow）
+        self._win: Dict[str, list] = {}   # scope -> [窗口起点, 次数]
+        self._hour: list = []             # [起点, 次数]
+        self._day: list = ["", 0]         # [日期, 次数]
 
     # ------------------------------------------------------------ 配置
     def update_config(self, config: Dict[str, Any]):
@@ -273,8 +317,74 @@ class AIGate:
         # llm 后端
         return bool(self._str("base_url") and self._str("model"))
 
+    # ------------------------------------------------------------ 限速与预算
+    def _allow(self, scope: str = "") -> bool:
+        """门卫自己的限速和预算检查（审计 AIGATE-001）。
+
+        **为什么必须单独限速**：门卫在普通回复限速**之前**执行 ——
+        这是有意的（被拦掉的消息不该触发"请稍等"的提示，也不该消耗 AI 额度）。
+        但代价是：普通限速管不住门卫。群成员连发消息时，
+        每条都会问一次模型，哪怕机器人早就进入"请稍等"状态了。
+        所以这里另设一道闸，**只针对门卫自己的模型调用**。
+
+        三层限制：
+          ① 每分钟最多 N 次（按 scope 分别计；scope 传 bot:群:人，粒度最细）
+          ② 整个进程每小时最多 N 次（防"换个号刷"）
+          ③ 每天最多 N 次（硬预算，防止账单失控）
+        任何一层超了都直接放行（返回 True 已判断为"不确定"→ 调用方按该回处理），
+        **绝不让限速导致消息被吞** —— 门卫是辅助功能，不能因为它挂了就不回话。
+        """
+        now = time.time()
+
+        # ① 按 scope 的每分钟窗口
+        per_minute = self._int("max_calls_per_minute", 0)
+        if per_minute > 0 and scope:
+            window = self._win.get(scope)
+            if not window or now - window[0] >= 60:
+                self._win[scope] = [now, 1]
+            elif window[1] >= per_minute:
+                self.stats["throttled"] += 1
+                return False
+            else:
+                window[1] += 1
+
+        # ② 每小时全局上限
+        per_hour = self._int("max_calls_per_hour", 0)
+        if per_hour > 0:
+            if not self._hour or now - self._hour[0] >= 3600:
+                self._hour = [now, 1]
+            elif self._hour[1] >= per_hour:
+                self.stats["throttled"] += 1
+                return False
+            else:
+                self._hour[1] += 1
+
+        # ③ 每日预算（跨天自动归零）
+        per_day = self._int("max_calls_per_day", 0)
+        if per_day > 0:
+            today = time.strftime("%Y-%m-%d")
+            if self._day[0] != today:
+                self._day = [today, 1]
+            elif self._day[1] >= per_day:
+                self.stats["throttled"] += 1
+                return False
+            else:
+                self._day[1] += 1
+
+        # 内存兜底：scope 窗口太多时清掉过期项
+        if len(self._win) > 2000:
+            self._win = {k: v for k, v in self._win.items() if now - v[0] < 60}
+        return True
+
+    def _int(self, key: str, default: int = 0) -> int:
+        try:
+            return int(self.config.get(key, default) or 0)
+        except (TypeError, ValueError):
+            return default
+
     # ------------------------------------------------------------ 判断
-    def judge(self, message: str, history: List[str] = None) -> Optional[bool]:
+    def judge(self, message: str, history: List[str] = None,
+              scope: str = "") -> Optional[bool]:
         """判断这条消息该不该回。
 
         返回 True（该回）/ False（不回）/ None（判断不了，调用方按 on_error 处理）。
@@ -283,6 +393,12 @@ class AIGate:
             return True             # 没开门卫 = 一律该回（老行为）
         if not message or not str(message).strip():
             return False            # 空消息不用回
+
+        # 限速/预算超了就**不判断**（返回 None = 调用方按 on_error，
+        # 默认当该回），绝不因为超限把消息吞掉。
+        if not self._allow(scope):
+            self.log.debug("门卫限速/预算已到上限，本条不判断（按该回处理）")
+            return None
 
         self.stats["asked"] += 1
         started = time.time()
@@ -411,6 +527,7 @@ class AIGate:
 
     # ------------------------------------------------------------ 状态
     def status(self) -> Dict[str, Any]:
+        per_day = self._int("max_calls_per_day", 0)
         return {
             "mode": self.mode,
             "backend": self.backend,
@@ -418,6 +535,12 @@ class AIGate:
             "usable": self.usable(),
             "on_error": self.on_error,
             "stats": dict(self.stats),
+            "quota": {
+                "per_minute": self._int("max_calls_per_minute", 0),
+                "per_hour": self._int("max_calls_per_hour", 0),
+                "per_day": per_day,
+                "used_today": self._day[1] if self._day[0] == time.strftime("%Y-%m-%d") else 0,
+            },
             "last_error": self.last_error,
         }
 

@@ -5,11 +5,16 @@
   · 不要微调 bge —— 你只需要一个「向量 → 是/否」的分类器，
     用逻辑回归在这 512 维向量上训，几秒完成，CPU 就行，GTX 1050 也够；
   · bge 保持**冻结**（不训练它），这样通用语义能力全保留；
-  · 产物只有一个很小的 `.pkl`（几十 KB）+ 一份配置，便于公开分发。
+  · 产物只有**一个 JSON 文件**（几十 KB），可以公开分发。
 
-**产出的两个文件**：
-  gate.pkl        —— 逻辑回归权重（不含任何原文）
-  gate.json       —— 基座模型名、维度、阈值、指标、预处理规则
+**为什么是 JSON 而不是 pickle**：
+  pickle 反序列化会**执行文件里的任意代码** —— 加载别人给的 `.pkl`
+  就等于运行对方的程序。而门卫模型的典型用法恰恰是"从网上下一个训好的"。
+  所以现在把权重直接写进 JSON：`coef` 是一维浮点数组，`intercept` 是一个数，
+  读到的最多是一串数字，**不可能执行代码**。
+
+**产出的文件**（只有一个）：
+  gate.json —— 模型权重 + 基座模型名 + 维度 + 阈值 + 指标 + 预处理规则
 
 **重要：训练数据必须**先**脱敏**（用 tools/anonymize.py），
 拿到 <USER_1> / <PATH> 这种占位符之后再喂进来。
@@ -233,8 +238,79 @@ def print_report(result, save_path=""):
     if save_path:
         print()
         print("  已保存：")
-        print("    %s.pkl   模型权重（不含原文）" % save_path)
-        print("    %s.json  配置与指标（可公开）" % save_path)
+        print("    %s.json  模型权重 + 配置 + 指标（可公开分发）" % save_path)
+        print("    **只有一个文件**：权重是 JSON 里的普通数字，不含可执行内容。")
+
+
+# ---------------------------------------------------------------- 转换旧模型
+def convert_pickle(pkl_path: str, output: str) -> int:
+    """把旧版 `.pkl` 里的系数搬进安全的 `.json`。
+
+    **这个方法本身需要加载 pickle**，所以它是个**离线手动操作** ——
+    由用户自己在他的机器上对**他自己训练的文件**跑一次。
+    程序运行时（`core/ai_gate.py`）永远不碰 pickle。
+
+    这里会明确提醒用户：只对自己训练的文件用。
+    """
+    import datetime
+    import json as _json
+    import pickle
+
+    if not os.path.isfile(pkl_path):
+        print("找不到文件：%s" % pkl_path, file=sys.stderr)
+        return 2
+
+    print("=" * 70)
+    print("  转换旧模型：%s" % pkl_path)
+    print("=" * 70)
+    print()
+    print("  ⚠️  这一步会**加载 pickle**，等于执行该文件里的代码。")
+    print("      只对**你自己训练出来的**文件用这个方法，")
+    print("      不要拿它去转换从网上下载的、来源不明的 .pkl。")
+    print()
+
+    with open(pkl_path, "rb") as fh:
+        clf = pickle.load(fh)
+
+    # 旧的 .json 配置文件（同名，带基座模型名和维度）
+    sidecar = os.path.splitext(pkl_path)[0] + ".json"
+    config = {}
+    if os.path.isfile(sidecar):
+        with open(sidecar, "r", encoding="utf-8") as fh:
+            config = _json.load(fh)
+        print("  已读到同目录的配置：%s" % os.path.basename(sidecar))
+    else:
+        print("  ⚠️ 没找到同名 .json 配置，基座模型名需要你手动补")
+
+    coef = [float(x) for x in clf.coef_.ravel()]
+    intercept = float(clf.intercept_.ravel()[0])
+
+    config.update({
+        "format_version": 2,
+        "coef": coef,
+        "intercept": intercept,
+        "dim": len(coef),
+        "converted_from": os.path.basename(pkl_path),
+        "converted_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "note": ("从旧版 .pkl 转换而来。权重是普通数字，不含可执行内容。"
+                 "建议核对 metrics 是否与旧模型一致。"),
+    })
+
+    out_path = output + ".json"
+    with open(out_path, "w", encoding="utf-8") as fh:
+        _json.dump(config, fh, ensure_ascii=False, indent=2)
+
+    print()
+    print("  已转换：%s" % out_path)
+    print("    维度：%d" % len(coef))
+    print("    基座：%s" % config.get("base_model", "（未知，请手动补）"))
+    print()
+    print("  接下来：")
+    print("    设置 → 回复门卫 → 判断方式 = 本地小模型")
+    print("    本地模型文件 / 配置 都填：%s" % out_path)
+    print()
+    print("  原 .pkl 可以删了 —— 程序不会再加载它。")
+    return 0
 
 
 # ---------------------------------------------------------------- 主流程
@@ -247,19 +323,30 @@ def main(argv=None):
             "示例：\n"
             "  python tools/train_gate.py clean.jsonl -o gate\n"
             "  python tools/train_gate.py clean.jsonl --dry-run\n"
+            "  python tools/train_gate.py --convert 旧模型.pkl\n"
             "\n"
             "**训练数据必须先脱敏**（tools/anonymize.py），否则模型会学到真实昵称。\n"
         ))
-    parser.add_argument("input", help="脱敏并标注好的 JSONL")
+    parser.add_argument("input", nargs="?", help="脱敏并标注好的 JSONL")
     parser.add_argument("-o", "--output", default="gate",
-                        help="输出前缀（会生成 <前缀>.pkl 和 <前缀>.json）")
+                        help="输出前缀（会生成 <前缀>.json）")
     parser.add_argument("--base-model", default=DEFAULT_BASE_MODEL,
                         help="基座向量模型（默认 %s）" % DEFAULT_BASE_MODEL)
     parser.add_argument("--dry-run", action="store_true",
                         help="只统计样本，不训练（检查数据质量用）")
     parser.add_argument("--allow-few", action="store_true",
                         help="样本少于 %d 条时也照样训练" % MIN_SAMPLES)
+    parser.add_argument("--convert", metavar="旧.pkl",
+                        help="把旧版的 .pkl 模型转换成安全的 .json（不重新训练）")
     args = parser.parse_args(argv)
+
+    # ---- 转换模式：只把旧 .pkl 里的系数搬进 JSON，不训练
+    if args.convert:
+        return convert_pickle(args.convert, args.output)
+
+    if not args.input:
+        print("需要输入文件（或者用 --convert 转换旧模型）", file=sys.stderr)
+        return 2
 
     if not os.path.isfile(args.input):
         print("找不到输入文件：%s" % args.input, file=sys.stderr)
@@ -323,44 +410,45 @@ def main(argv=None):
     clf, result = train(vectors, labels)
 
     # ---- 保存
-    try:
-        import pickle
-    except ImportError:
-        print("缺少 pickle（标准库，不该发生）", file=sys.stderr)
-        return 2
-
+    #
+    # **不再产出 .pkl**（审计 AIGATE-002）：pickle 反序列化会执行文件里的代码，
+    # 而门卫模型的典型用法就是"从网上下一个训好的"—— 那等于执行陌生人的程序。
+    # 现在把权重直接写进 JSON：里面只有一维系数和截距，读它最多读到一串数字。
     out_dir = os.path.dirname(os.path.abspath(args.output))
     if out_dir and not os.path.isdir(out_dir):
         os.makedirs(out_dir, exist_ok=True)
 
-    pkl_path = args.output + ".pkl"
     json_path = args.output + ".json"
 
-    with open(pkl_path, "wb") as fh:
-        pickle.dump(clf, fh)
+    # sklearn 的二分类：coef_ 形状是 (1, n_features)，intercept_ 是 (1,)
+    coef = [float(x) for x in clf.coef_.ravel()]
+    intercept = float(clf.intercept_.ravel()[0])
 
     config = {
-        "format_version": 1,
+        "format_version": 2,          # 2 = 权重内嵌在 JSON 里（旧版是 1 + 外部 .pkl）
         "task": "should_reply_gate",
         "base_model": args.base_model,
         "dim": int(vectors.shape[1]),
         "normalize_embeddings": True,
         "threshold": 0.5,
+        "coef": coef,
+        "intercept": intercept,
         "how_to_build_text": (
             "把 context 里的每条 + message 用换行拼起来，"
             "再用 base_model 编码（normalize_embeddings=True）"
         ),
         "metrics": result,
         "trained_at": __import__("datetime").datetime.now().isoformat(timespec="seconds"),
-        "note": "模型权重不含任何原文；训练数据未随模型分发。",
+        "note": ("模型权重不含任何原文；训练数据未随模型分发。"
+                 "本文件可以安全地公开分发 —— 它只是一串数字，不含可执行内容。"),
     }
     with open(json_path, "w", encoding="utf-8") as fh:
         json.dump(config, fh, ensure_ascii=False, indent=2)
 
     print_report(result, save_path=args.output)
     print()
-    print("  **发布前提醒**：只发 %s.pkl 和 %s.json，"
-          % (os.path.basename(args.output), os.path.basename(args.output)))
+    print("  **发布前提醒**：只发 %s.json，"
+          % os.path.basename(args.output))
     print("     不要把训练用的 jsonl 一起发出去。")
     return 0
 

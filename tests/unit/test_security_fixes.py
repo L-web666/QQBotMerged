@@ -159,13 +159,19 @@ def main():
     print("\n[SEC-10] 启动日志不再输出带令牌的 URL")
     run_src = open(os.path.join(PROJECT, "run.py"), encoding="utf-8").read()
     check("日志里没有 ?token= 拼接", 'f"?token={token}" if token else ""' not in run_src, "")
-    # 说明：令牌展示方式后来有调整 —— 现在令牌跟在这一行日志里：
-    #   [INFO] 网页后台已就绪：http://127.0.0.1:8666/?token=xxxx
-    # 原来那句独立的「已设置访问令牌」提示被去掉（避免同一个信息出现两次）。
-    # 这里改为确认"启动日志显式带入令牌"这一条，详细断言见
-    # tests/unit/test_token_page.py 的 [B2]。
-    check("启动日志显式带入令牌",
-          'log.info("网页后台已就绪：%s?token=%s"' in run_src, "")
+    # **日志文件里的令牌必须是打码的**（审查 v6 的 NEW6-01）。
+    #
+    # 中间有一版曾经把完整令牌写进日志（为了复制方便），但那和 SEC-10
+    # 的初衷相反：日志是最容易被"发给别人排障"的东西。现在改成——
+    #   · 日志（logger）里打码：token=abc…xyz
+    #   · 控制台（print）打完整地址，终端输出本来就是易失的
+    #   · 想看完整令牌：python run.py --show-token
+    # 详细断言见 tests/unit/test_token_page.py 的 [B2]。
+    _main_src = run_src.split("def main()")[-1]
+    check("日志行用的是打码后的令牌", ", _masked)" in _main_src, "")
+    check("控制台打完整地址（方便复制）",
+          'print("  网页后台：%s?token=%s"' in _main_src, "")
+    check("有 --show-token 可以按需重看", "--show-token" in run_src, "")
 
     # ============================================================
     # SEC-11 / NEW-06：错误信息脱敏

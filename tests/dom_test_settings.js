@@ -151,10 +151,17 @@ function main() {
     const botsBox = form.querySelector('[data-botsbox]');
     const before = botsBox._inserted();
     const handlers = form._listeners['click'] || [];
+    // 假事件对象要把产品代码**用到的**方法都提供齐。
+    // 产品代码插入新行用 insertAdjacentHTML（浏览器标准方法），
+    // 假对象缺了它就会 TypeError —— 看起来像产品坏了，其实只是桩不完整。
+    // 计数打在 botsBox 上，因为断言读的是 botsBox._inserted()。
     const fakeEvent = {
       target: {
         matches: (sel) => sel === '[data-addbot]',
         getAttribute: () => null,
+        insertAdjacentHTML() { botsBox.insertAdjacentHTML(); },
+        closest: () => null,
+        parentNode: null,
       },
     };
     handlers.forEach((fn) => fn(fakeEvent));

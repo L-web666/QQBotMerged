@@ -189,16 +189,38 @@ def main():
         check("取消后目录还在", os.path.exists(fourth), "")
 
         print("\n[B5] 卸载后清掉「记住装在哪」")
-        paths.remember_install_dir(fourth)
-        # 传 install_dir 时一定能读回来 —— 这是"记住"本身是否生效的判据。
-        # （不传参时只有默认安装目录里那份能被扫到，见 paths.remembered_install_dir）
-        check("先能记住",
-              paths.remembered_install_dir(fourth) == os.path.abspath(fourth),
-              paths.remembered_install_dir(fourth))
-        cleared = uninstall.forget_state(fourth)
-        check("清掉了记录", cleared >= 1, str(cleared))
-        check("读不回来了", paths.remembered_install_dir(fourth) == "",
-              paths.remembered_install_dir(fourth))
+        # **隔离环境**：`_state_files()` 会按优先级读 %APPDATA% / ~ / 安装目录，
+        # 开发机上真装过启动器时，前两处有一份指向真实安装目录的记录，
+        # 那个目录真实存在 —— 测试就会读到它而不是这里写的临时目录。
+        # 不是产品缺陷（用户装过就该被记住），是测试没隔离干净。
+        _saved_env2 = {k: os.environ.get(k) for k in
+                       ("APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
+                        "HOME", "USERPROFILE")}
+        _fakehome = os.path.join(root, "fakehome_uninstall")
+        os.makedirs(_fakehome, exist_ok=True)
+        os.environ["APPDATA"] = os.path.join(_fakehome, "AppData", "Roaming")
+        os.environ["LOCALAPPDATA"] = os.path.join(_fakehome, "AppData", "Local")
+        os.environ["XDG_CONFIG_HOME"] = os.path.join(_fakehome, ".config")
+        os.environ["HOME"] = _fakehome
+        os.environ["USERPROFILE"] = _fakehome
+        try:
+            paths.remember_install_dir(fourth)
+            # 传 install_dir 时一定能读回来 —— 这是"记住"本身是否生效的判据。
+            # （不传参时只有默认安装目录里那份能被扫到，见 paths.remembered_install_dir）
+            got = paths.remembered_install_dir(fourth)
+            check("先能记住",
+                  os.path.normcase(os.path.abspath(got)) ==
+                  os.path.normcase(os.path.abspath(fourth)), got)
+            cleared = uninstall.forget_state(fourth)
+            check("清掉了记录", cleared >= 1, str(cleared))
+            check("读不回来了", paths.remembered_install_dir(fourth) == "",
+                  paths.remembered_install_dir(fourth))
+        finally:
+            for _k, _v in _saved_env2.items():
+                if _v is None:
+                    os.environ.pop(_k, None)
+                else:
+                    os.environ[_k] = _v
 
         # ================= C. 跨平台 =================
         print("\n[C1] 三种平台的命令差异")

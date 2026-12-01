@@ -81,32 +81,50 @@ def pip_version(python: str) -> tuple:
 
 
 def check_pip(python: str, progress: Optional[Callable[[str], None]] = None) -> dict:
-    """检查 pip 版本；太旧就**提示**（不静默强行升级）。
+    """检查 pip 版本；太旧或**版本读不出来**都算不合格（审计 DEP-PIP-001）。
 
-    为什么只是提示而不是自动升级：升级 pip 本身要联网下载一个包，
-    在信任链有问题的情况下"自动去装一个包"反而扩大风险面。
-    这里把版本和风险说清楚，选择权交给用户。
+    为什么失败要拦住全部流程，而不只是提示一句：
+      低于 MIN_PIP_VERSION 的 pip 内置证书库仍信任某些已出事的证书
+      （CVE-2026-133949），在不可信网络里装依赖时可能被中间人伪造的
+      包索引骗过。安装流程**本身就是"联网装依赖"**，恰恰是这个风险最集中
+      的地方 —— 只在旁边警告一句，用户点几下就滚屏过去了，等于没拦。
 
-    返回 {version, ok, message}。
+    **版本读不出来也算不合格**：不知道版本就无法判断是否安全，
+    这种情况应该"失败关闭"（fail closed），而不是默认放行。
+
+    返回 {version, ok, message, unknown}。
     """
     found = pip_version(python)
     if not found:
-        return {"version": "", "ok": True, "message": ""}
+        wanted = ".".join(str(x) for x in MIN_PIP_VERSION)
+        message = (
+            "读不出 pip 版本（可能是 pip 没装好，或者输出格式不认识）。\n"
+            "  这是\"无法确认是否安全\"的状态，为稳妥起见先停下。\n"
+            "  可以手动确认一下：\n"
+            "      \"%s\" -m pip --version\n"
+            "  确认是 %s 或更高之后，加 --skip-pip-check 跳过这一步。"
+            % (python, wanted))
+        if progress:
+            progress(message)
+        return {"version": "", "ok": False, "message": message, "unknown": True}
+
     text = ".".join(str(x) for x in found)
     if found >= MIN_PIP_VERSION:
-        return {"version": text, "ok": True, "message": ""}
+        return {"version": text, "ok": True, "message": "", "unknown": False}
+
     wanted = ".".join(str(x) for x in MIN_PIP_VERSION)
     message = (
-        "pip 版本偏旧：%s（建议 %s 或更高）。\n"
-        "  低于 %s 的 pip 内置的证书库仍信任某些已出事的证书，\n"
+        "pip 版本过旧：%s（需要 %s 或更高）。\n"
+        "  低于 %s 的 pip 内置证书库仍信任某些已出事的证书，\n"
         "  在不可信网络里装依赖时可能被中间人伪造的包索引骗过。\n"
-        "  想升级可以执行：\n"
+        "  先升级 pip 再装：\n"
         "      \"%s\" -m pip install --upgrade pip\n"
-        "  （不自动升级是刻意的：升级本身也要联网，把这个选择留给你）"
+        "  （不自动升级是刻意的：升级本身也要联网，把这个选择留给你）\n"
+        "  确认过风险、确实要跳过：加 --skip-pip-check"
         % (text, wanted, wanted, python))
     if progress:
         progress(message)
-    return {"version": text, "ok": False, "message": message}
+    return {"version": text, "ok": False, "message": message, "unknown": False}
 
 
 def ensure_venv(install_dir: str, progress: Optional[Callable[[str], None]] = None) -> str:

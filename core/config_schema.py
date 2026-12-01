@@ -111,6 +111,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "model": "",
         "timeout_seconds": 10,
         "disable_thinking": True,
+        "max_calls_per_minute": 10,
+        "max_calls_per_hour": 200,
+        "max_calls_per_day": 1000,
         "on_error": "reply",
         "prompt": "",
         "local_model": "",
@@ -361,6 +364,17 @@ FIELDS: Dict[str, Dict[str, Any]] = {
                                    "小模型（qwen3.5 等）默认会先写一大段思考再回答，"
                                    "慢几十倍。开着这个会要求它直接给答案。"
                                    "服务商不支持时会自动退回普通请求"),
+    "ai_gate.max_calls_per_minute": _f(
+        "int", "每分钟最多判断几次",
+        "按「机器人+会话+发送者」分别计数。防止一个人狂刷消息把模型费用刷爆。"
+        "填 0 表示不限制", min=0, max=600),
+    "ai_gate.max_calls_per_hour": _f(
+        "int", "每小时最多判断几次", "全程序合计。填 0 表示不限制",
+        min=0, max=100000),
+    "ai_gate.max_calls_per_day": _f(
+        "int", "每天最多判断几次",
+        "硬预算，防止账单失控。到上限后不再调用模型，按「该回」处理。"
+        "填 0 表示不限制", min=0, max=1000000),
     "ai_gate.on_error": _f("enum", "判断失败时",
                            "推荐「当成该回」：模型挂了机器人还能正常工作",
                            options=[["reply", "当成该回"],
@@ -368,9 +382,11 @@ FIELDS: Dict[str, Dict[str, Any]] = {
     "ai_gate.prompt": _f("textarea", "判断提示词",
                          "留空用内置规则。想调判断标准就改这里"),
     "ai_gate.local_model": _f("str", "本地模型文件",
-                              "tools/train_gate.py 产出的 .pkl 路径（判断方式选 local 时用）"),
+                              "tools/train_gate.py 产出的 .json 路径（判断方式选 local 时用）。"
+                              "**只加载自己训练的文件** —— 虽然新格式只是普通数字，"
+                              "但旧版 .pkl 会被拒绝加载"),
     "ai_gate.local_config": _f("str", "本地模型配置",
-                               "与 .pkl 同名的 .json 路径"),
+                               "与模型同名的 .json 路径（新格式下这两个填同一个文件即可）"),
 
     # ---------------- reply ----------------
     "reply.require_mention": _f("bool", "群聊需 @ 才回复", "关闭后回复群内所有消息（需平台权限）"),
@@ -648,7 +664,9 @@ SECTION_FIELDS: Dict[str, List[str]] = {
            "ai.vision_enabled", "ai.vision_prompt"],
     "ai_gate": ["ai_gate.mode", "ai_gate.backend", "ai_gate.base_url", "ai_gate.api_key",
                 "ai_gate.model", "ai_gate.timeout_seconds",
-                "ai_gate.disable_thinking", "ai_gate.on_error",
+                "ai_gate.disable_thinking",
+                "ai_gate.max_calls_per_minute", "ai_gate.max_calls_per_hour",
+                "ai_gate.max_calls_per_day", "ai_gate.on_error",
                 "ai_gate.prompt", "ai_gate.local_model", "ai_gate.local_config"],
     "reply": ["reply.require_mention", "reply.context_enabled", "reply.max_history",
               "reply.max_segment_length", "reply.max_queue_size", "reply.filter_meaningless",

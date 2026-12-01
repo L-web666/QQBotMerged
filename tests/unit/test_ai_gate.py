@@ -283,6 +283,68 @@ def main():
     result = gate.judge("测试")
     check("从 reasoning_content 里取到了答案", result is False, str(result))
 
+    # ============ H. 门卫自己的限速与预算（审计 AIGATE-001）
+    # 门卫在普通回复限速**之前**执行，所以普通限速管不住它 —— 必须单独设闸。
+    print("\n[H] 门卫限速与预算")
+
+    def make_gate(**extra):
+        cfg = {"mode": "enforce", "backend": "llm",
+               "base_url": "https://x/v1", "model": "m"}
+        cfg.update(extra)
+        session = FakeSession("true")
+        return AIGate(cfg, session=session), session
+
+    gate, session = make_gate(max_calls_per_minute=3)
+    for _ in range(12):
+        gate.judge("测试消息", scope="bot1:group:user")
+    calls = len(session.calls)
+    check("每分钟上限生效（≤3 次真实请求）", calls <= 3, f"实际 {calls} 次")
+    check("超限被计数", gate.stats.get("throttled", 0) >= 9,
+          str(gate.stats.get("throttled")))
+
+    print("\n[H2] 超限不吞消息（返回 None = 按 on_error 处理）")
+    gate, session = make_gate(max_calls_per_minute=1)
+    gate.judge("第一条", scope="a")
+    r = gate.judge("第二条", scope="a")
+    check("超限时返回 None（不是 False）", r is None, str(r))
+    check("确实没有发第二次请求", len(session.calls) == 1, str(len(session.calls)))
+
+    print("\n[H3] 不同发送者互不影响")
+    gate, session = make_gate(max_calls_per_minute=1)
+    gate.judge("A 说的", scope="bot1:group:userA")
+    gate.judge("B 说的", scope="bot1:group:userB")
+    check("两个不同 scope 各算一次", len(session.calls) == 2, str(len(session.calls)))
+
+    print("\n[H4] 每日预算是硬上限")
+    gate, session = make_gate(max_calls_per_day=2)
+    for i in range(6):
+        gate.judge(f"消息{i}", scope=f"u{i}")   # 每次换 scope，绕过每分钟限制
+    check("每天最多 2 次", len(session.calls) <= 2, str(len(session.calls)))
+
+    print("\n[H5] 填 0 表示不限制")
+    gate, session = make_gate(max_calls_per_minute=0, max_calls_per_hour=0,
+                              max_calls_per_day=0)
+    for _ in range(8):
+        gate.judge("测试", scope="same")
+    check("不限时全部放行", len(session.calls) == 8, str(len(session.calls)))
+
+    print("\n[H6] observe 模式也要限速")
+    gate, session = make_gate(max_calls_per_minute=2, mode="observe")
+    for _ in range(8):
+        gate.judge("测试", scope="same")
+    check("observe 下同样受每分钟上限约束",
+          len(session.calls) <= 2, str(len(session.calls)))
+
+    print("\n[H7] 状态里能看到配额")
+    gate, _ = make_gate(max_calls_per_minute=5, max_calls_per_hour=100,
+                        max_calls_per_day=1000)
+    st = gate.status()
+    check("有 quota 字段", "quota" in st, "")
+    q = st.get("quota") or {}
+    check("quota 里有每分钟/每小时/每天",
+          all(k in q for k in ("per_minute", "per_hour", "per_day")), str(q))
+    check("quota 记录了今日已用", "used_today" in q, str(q))
+
     print("\n" + "=" * 70)
     print(f"  通过 {len(PASSED)} 项，失败 {len(FAILED)} 项")
     for name, detail in FAILED:

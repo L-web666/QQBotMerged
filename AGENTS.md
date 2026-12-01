@@ -36,7 +36,7 @@
 
 ## 当前状态
 
-- 程序版本：**v1.6.1**（唯一来源 `core/version.py` 的 `__version__`；
+- 程序版本：**v1.7.0**（唯一来源 `core/version.py` 的 `__version__`；
   网页侧栏/关于页/接口都从这里取）
 
 ### 常用命令
@@ -361,18 +361,20 @@ git grep --cached -n -E "gho_|sk-[A-Za-z0-9]{20,}"   # 密钥（exit 1 = 没有�
 > **本机路径**（`C:\Users\...`、`/home/...` 之类）、实例环境的操作过程、截图来源。
 > 只写「改了什么 + 为什么改 + 怎么验证」。
 
+- **2026-12-01** — **v1.7.0**：修 3 个 P1 —— 门卫请求在限速之前（加三层独立闸：
+  每分钟/每小时/每天，超限返回 None 不吞消息）、门卫 **pickle 改 JSON**（旧 .pkl 拒绝加载，
+  `train_gate.py` 加 `--convert`）、云同步临时文件**不可预测名 + O_EXCL 排他创建**
+  （原先固定的 `.tmp` 名会被符号链接/硬链接劫持写到目录外，已用硬链接复现并验证）。
+  另：令牌不进日志文件（控制台仍打完整 + `run.py --show-token`）、
+  启动器 pip 检查改为拦截（`--skip-pip-check` 逃生门、版本读不出也 fail closed）、
+  **启动器可给主程序传参数**（`qqbot run -- --port 555` 或 `qqbot --with-args` 交互询问）。
+  `test_ai_gate` 86 / `test_launcher` 91 / `test_token_page` 28 / DOM 全绿。详见 CHANGELOG。
 - **2026-11-28** — **v1.6.1**：门卫支持关闭思考过程。小模型默认先写一大段思考，
   实测 `qwen3.5:0.8b` 不关时要生成 2371 token、耗时 **65 秒**（门卫超时只 10 秒，
   等于每次都失败）；请求里加 `reasoning_effort: "none"` 后只剩 2 token、**0.2~0.4 秒**。
   服务商不认该字段（返回 400）会自动去掉重试；答案在 `reasoning_content` 里也能读。
   新增配置项 `ai_gate.disable_thinking`。`test_ai_gate` 69 → 75。
   另做了提示词对比实验（4 种写法 72%/67%/72%/50%），结论是 0.8B 的瓶颈在模型容量而非提示词。
-- **2026-11-28** — **v1.6.0**：新增「回复门卫」（`core/ai_gate.py`，判断群消息值不值得回，
-  三种模式 off/observe/enforce，网页状态页有统计）；**修首页 500**
-  （`url_for('static')` 因自定义路由没写 `endpoint="static"` 而报 BuildError，
-  整页打不开但测试全绿 —— 已补渲染测试）；**修机器人消息被当成用户消息入库**
-  （`author.bot=true` 要在落库**之前**拦）；新增 `tools/anonymize.py` + `tools/train_gate.py`。
-  `test_offline` 584 / `test_static_deps` 129 / `test_ai_gate` 69。详见 CHANGELOG。
 
 ---
 
