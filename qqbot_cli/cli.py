@@ -156,7 +156,7 @@ def _finish_config_only(install_dir: str, marker: Dict) -> int:
 
     try:
         if wizard.ask_yes("现在启动吗？", default=True):
-            return do_run(install_dir, extra=extra_args, ask_args=ask_args)
+            return do_run(install_dir, extra=extra_args)
     except (EOFError, KeyboardInterrupt):
         print()
     print()
@@ -167,8 +167,7 @@ def _finish_config_only(install_dir: str, marker: Dict) -> int:
 def do_install(install_dir: str = "", force_wizard: bool = False,
                upgrade: bool = False, dir_given: bool = False,
                skip_pip_check: bool = False,
-               extra_args: Optional[List[str]] = None,
-               ask_args: bool = False) -> int:
+               extra_args: Optional[List[str]] = None) -> int:
     """下载 + 建环境 + 向导。返回进程退出码。
 
     `dir_given` 表示用户用 `--dir` 明确指定了目录 —— 那种情况不再重复询问。
@@ -184,7 +183,7 @@ def do_install(install_dir: str = "", force_wizard: bool = False,
 
     already = runner.is_installed(install_dir)
     if already and not upgrade and not force_wizard:
-        return do_run(install_dir, extra=extra_args, ask_args=ask_args)
+        return do_run(install_dir, extra=extra_args)
 
     # **装好了但还缺配置**（上次向导被取消）→ 只补配置，不重新下载。
     # 这也是 `qqbot` auto 模式在那种情况下的目标路径。
@@ -325,7 +324,7 @@ def do_install(install_dir: str = "", force_wizard: bool = False,
     # ---- 问一句要不要现在启动
     try:
         if wizard.ask_yes("现在启动吗？", default=True):
-            return do_run(install_dir, extra=extra_args, ask_args=ask_args)
+            return do_run(install_dir, extra=extra_args)
     except (EOFError, KeyboardInterrupt):
         print()
     print()
@@ -340,40 +339,7 @@ def _load_json(handle) -> Dict:
     return data if isinstance(data, dict) else {}
 
 
-def _ask_extra_args() -> List[str]:
-    """问用户要给主程序传什么参数。
-
-    **只在带了 `--with-args` 时才会走到这里** —— 不带的话 `qqbot` 直接启动，
-    行为跟以前一模一样，不会突然冒出一个提示打断你。
-
-    输入方式就是普通命令行那样写（`--port 555 --no-bots`），
-    回车什么都不填 = 不传参数。
-    """
-    print()
-    _info("给主程序（run.py）传什么参数？直接回车 = 不传")
-    print("     例：--port 555        换端口")
-    print("         --no-bots         只开网页后台")
-    print("         --check           只做自检")
-    print()
-    try:
-        raw = input("  参数：").strip()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return []
-    if not raw:
-        return []
-    try:
-        # 按 shell 规则切分：`"--some path"` 这种带空格的参数会作为一整段，
-        # 且引号会被去掉（posix=True），主程序拿到的就是干净的字符串。
-        import shlex
-        return shlex.split(raw, posix=True)
-    except ValueError:
-        # 引号没配对之类 —— 退化成按空格切，别让用户卡在输入这一步
-        return raw.split()
-
-
-def do_run(install_dir: str, extra: Optional[List[str]] = None,
-           ask_args: bool = False) -> int:
+def do_run(install_dir: str, extra: Optional[List[str]] = None) -> int:
     """启动主程序。"""
     if not runner.is_installed(install_dir):
         _fail("这个目录里还没装程序：%s" % install_dir)
@@ -385,11 +351,6 @@ def do_run(install_dir: str, extra: Optional[List[str]] = None,
         _info("重新运行 `qqbot init` 可以重建。")
         return 1
     marker = runner.read_marker(install_dir)
-
-    # 带了 --with-args 才问；已经用 `-- 参数` 直接写了的就不再问，
-    # 免得两边都填、用户还要猜哪个生效。
-    if ask_args and not extra:
-        extra = _ask_extra_args()
 
     print()
     _info("启动 QQBotMerged（版本 %s）" % (marker.get("tag") or "未知"))
@@ -571,29 +532,29 @@ def build_parser() -> argparse.ArgumentParser:
         prog="qqbot",
         description="QQBotMerged 启动器：下载程序、建环境、走向导、启动、卸载。",
         epilog=(
-            "不给子命令时：没装过就走向导，装过了就直接启动。\n"
+            "命令规则只有一条：\n"
+            "    qqbot [启动器参数] run [给 run.py 的参数]\n"
             "\n"
-            "把参数传给主程序（run.py），两种方式任选：\n"
+            "  · run **前面**：启动器自己的参数（--dir / --upgrade / --skip-pip-check）；\n"
+            "  · run **后面**：全部原样交给 run.py，启动器不解释。\n"
             "\n"
-            "  ① 直接写在 `--` 后面（不用交互，适合脚本）：\n"
-            "       qqbot run -- --port 555\n"
-            "       qqbot run -- --no-bots                     只开网页后台，不连 QQ\n"
-            "       qqbot run -- --check                       只做自检，不启动\n"
-            "       qqbot run -- --host 0.0.0.0 --port 9000    让局域网也能访问\n"
+            "常用例子：\n"
+            "  qqbot init                              首次安装\n"
+            "  qqbot run                               启动（用上次记住的目录）\n"
+            "  qqbot --dir D:/mybot run                指定目录启动\n"
+            "  qqbot run --port 8888                   临时换端口\n"
+            "  qqbot run --no-bots                     只开网页后台，不连 QQ\n"
+            "  qqbot run --check                       只做自检，不启动\n"
+            "  qqbot run --host 0.0.0.0 --port 9000    让局域网也能访问\n"
+            "  qqbot run --show-token                  打印网页访问令牌\n"
             "\n"
-            "  ② 加 --with-args，启动前会问你要传什么：\n"
-            "       qqbot --with-args\n"
-            "       qqbot run --with-args\n"
-            "     不带 --with-args 就直接启动，不会弹提示。\n"
-            "\n"
-            "`--` 之后的内容会原样追加到 run.py 后面，启动器不解释它们。\n"
-            "不写 `--` 一般也能用，但哪天启动器自己加了同名参数，含义就会变。"
+            "**单独输入 qqbot（不带 run）不会启动程序**，只会提示你可以做什么。"
             + doc_hint),
         formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", nargs="?", default="auto",
                         choices=["auto", "init", "run", "export", "uninstall",
                                  "version"],
-                        help="auto=智能（默认）/ init=重新走向导 / run=只启动 / "
+                        help="init=首次安装 / run=启动（后面的参数全部交给 run.py）/ "
                              "export=导出 config.json 与 data/ / uninstall=卸载")
     parser.add_argument("--dir", dest="install_dir", default="",
                         help="安装目录（默认 %s）" % paths.default_install_dir())
@@ -614,53 +575,105 @@ def build_parser() -> argparse.ArgumentParser:
                         action="store_true",
                         help="跳过 pip 版本检查强行安装（pip 过旧时默认拒绝，"
                              "因为旧 pip 可能信任已出事的证书）")
-    parser.add_argument("--with-args", dest="with_args", action="store_true",
-                        help="启动前先问你「要传给主程序什么参数」"
-                             "（不带这个就直接启动，不会弹提示）")
     return parser
 
 
-PASSTHROUGH_HELP = """
-把参数传给主程序（run.py）——写在 `--` 后面：
-  qqbot run -- --port 555
-  qqbot run -- --no-bots                     只开网页后台，不连 QQ
-  qqbot run -- --check                       只做自检，不启动
-  qqbot run -- --host 0.0.0.0 --port 9000    让局域网也能访问
 
-`--` 之后的内容会**原样**追加到 run.py 后面，启动器自己不去解释它们。
-不写 `--` 一般也能用（`qqbot run --port 555`），但哪天启动器自己加了
-同名参数，含义就变了 —— 所以推荐养成带 `--` 的习惯。
-"""
+
+def _split_at_run(argv: List[str]):
+    """在 `run` 处把参数切成两段：`(启动器部分, 主程序部分)`。
+
+    **规则（唯一的一条）**：
+        qqbot [启动器参数] run [run.py 的全部参数]
+
+    · `run` **前面**的一切归启动器（`--dir` / `--upgrade` / `--skip-pip-check`…）；
+    · `run` **后面**的一切原样给 run.py，启动器不解释 ——
+      所以 `qqbot run --port 8888` 直接就能用，不用写 `--`。
+
+    为什么用这种"在子命令处切一刀"的写法，而不是 `parse_known_args`：
+    `parse_known_args` 只会把**启动器不认识的**参数捡出来，
+    `--dir` 这种两边都可能有的参数就会语义模糊。切成两段以后，
+    "run 右边的都是主程序的"这条规则没有例外，用户不用记特例。
+
+    找不到 `run` 就返回 `(argv, None)` —— 调用方据此判断"没让启动"。
+    """
+    items = list(argv or [])
+    for index, item in enumerate(items):
+        if item == "run":
+            return items[:index], items[index + 1:]
+    return items, None
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+
+    # 先在 `run` 处切一刀：右边的全部是给 run.py 的
+    launcher_argv, program_args = _split_at_run(argv)
     parser = build_parser()
-    # **把不认识的参数留给主程序**（审计需求：`qqbot run -- --port 555`）。
-    #
-    # 用 `parse_known_args` 而不是 `parse_args`：后者遇到 `--port` 会直接
-    # 报"unrecognized arguments"退出，根本到不了启动那一步。
-    # 不认识的参数原样收集起来，启动程序时追加到 `run.py` 后面。
-    #
-    # 推荐写法是 `qqbot run -- --port 555`：`--` 之后的都算"给主程序的"，
-    # 不会和启动器自己的参数（--dir / --upgrade / -y …）混淆。
-    # 直接写 `qqbot run --port 555` 也能用，但哪天启动器自己也加了
-    # 同名参数，含义就会变 —— 所以帮助里主推 `--` 写法。
-    args, passthrough = parser.parse_known_args(argv)
+    args = parser.parse_args(launcher_argv)
 
     if args.version or args.command == "version":
         print("qqbot-cli %s" % __version__)
         return 0
+
+    # ---- 有没有"要求启动"
+    wants_run = program_args is not None
+    if args.command in ("init", "export", "uninstall"):
+        if wants_run:
+            _fail("`%s` 不能和 `run` 一起用" % args.command)
+            return 2
+    elif args.command == "auto":
+        # **`qqbot` 不带子命令不再启动程序**。
+        # 以前是"没装过就走向导、装过了就启动"—— 埋了个坑：
+        # 想看一眼帮助/版本却把机器人起起来了。现在启动必须明确写 `run`。
+        if not wants_run:
+            _fail("没有指定要做什么。")
+            print()
+            print("  启动程序：  qqbot run")
+            print("  首次安装：  qqbot init")
+            print("  查看帮助：  qqbot --help")
+            print()
+            _info("要给程序传参数就直接写在 run 后面，例如 `qqbot run --port 8888`")
+            return 2
+    elif wants_run:
+        _fail("`run` 前面应该写子命令或什么都不写，不要写 %r" % args.command)
+        return 2
 
     # 用户有没有显式给 --dir：给了就不再追问装到哪
     dir_given = bool(str(args.install_dir or "").strip())
     # **没给 --dir 时不要立刻回落到默认目录**：先问用户装哪（首次安装），
     # 或者用上次记住的目录（之后启动）。所以这里只在给了 --dir 时才展开。
     install_dir = paths.expand_dir(args.install_dir) if dir_given else ""
+    # run 右边的参数就是主程序参数（None 表示"这次不是启动"）
+    passthrough = list(program_args or [])
+
+    # **旧写法 `qqbot run -- --port 555` 直接拒绝**，别让它蒙混过去。
+    # 新规则下 `run` 后面的一切都归 run.py，那个 `--` 会被原样传过去 ——
+    # run.py 的 argparse 会把它当位置参数分隔符，用户以为参数生效了、
+    # 实际可能没生效。与其让人踩坑，不如明确说"不用写 -- 了"。
+    if "--" in passthrough:
+        _fail("不需要再写 `--` 了。")
+        print()
+        print("  旧写法：  qqbot run -- --port 8888")
+        print("  新写法：  qqbot run --port 8888")
+        print()
+        _info("规则只有一条：run 后面的一切都直接交给 run.py。")
+        return 2
 
     try:
-        if args.command == "run":
-            return do_run(paths.resolve_install_dir(args.install_dir),
-                          extra=passthrough, ask_args=args.with_args)
+        if wants_run:
+            # **显式 `run` 时必须指明目录**（`--dir` 写前面，或上次记住的）。
+            # 不会在启动时弹"装到哪"的向导 —— 那是 init 的事。
+            target = (paths.expand_dir(args.install_dir) if dir_given
+                      else paths.remembered_install_dir())
+            if not target:
+                _fail("找不到安装目录。")
+                print()
+                print("  指定目录启动：  qqbot --dir <安装目录> run")
+                print("  首次安装：      qqbot init")
+                return 2
+            return do_run(target, extra=passthrough)
         if args.command == "export":
             target_dir = paths.resolve_install_dir(args.install_dir)
             if not dir_given and not os.path.isdir(target_dir):
@@ -689,9 +702,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                               upgrade=runner.is_installed(install_dir),
                               dir_given=True,
                               skip_pip_check=args.skip_pip_check,
-                              extra_args=passthrough,
-                              ask_args=args.with_args)
-        # auto：先看记住的那份装没装
+                              extra_args=passthrough)
+        # 走到这里只可能是 `qqbot --upgrade`（不带子命令的升级）：
+        # 对记住的目录重新下载安装。**不启动程序** —— 启动必须写 `run`。
         remembered = paths.remembered_install_dir()
         if not dir_given and remembered and runner.is_installed(remembered) \
                 and not args.upgrade:
@@ -703,14 +716,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                 return do_install(remembered, force_wizard=True,
                                   upgrade=False, dir_given=True,
                                   skip_pip_check=args.skip_pip_check,
-                                  extra_args=passthrough,
-                                  ask_args=args.with_args)
-            return do_run(remembered, extra=passthrough,
-                          ask_args=args.with_args)
+                                  extra_args=passthrough)
+            _info("已经装在：%s" % remembered)
+            _info("启动它请用：qqbot run")
+            return 0
         return do_install(install_dir, upgrade=args.upgrade, dir_given=dir_given,
                           skip_pip_check=args.skip_pip_check,
-                          extra_args=passthrough,
-                          ask_args=args.with_args)
+                          extra_args=passthrough)
     except KeyboardInterrupt:
         print()
         _info("已取消。")

@@ -36,7 +36,7 @@
 
 ## 当前状态
 
-- 程序版本：**v1.7.1**（唯一来源 `core/version.py` 的 `__version__`；
+- 程序版本：**v2.0.0**（唯一来源 `core/version.py` 的 `__version__`；
   网页侧栏/关于页/接口都从这里取）
 
 ### 常用命令
@@ -393,20 +393,22 @@ git grep --cached -n -E "gho_|sk-[A-Za-z0-9]{20,}"   # 密钥（exit 1 = 没有�
 > **本机路径**（`C:\Users\...`、`/home/...` 之类）、实例环境的操作过程、截图来源。
 > 只写「改了什么 + 为什么改 + 怎么验证」。
 
+- **2026-12-02** — **v2.0.0（破坏性改动）**：启动器命令规则重做。
+  **新规则只有一条**：`qqbot [启动器参数] run [给 run.py 的参数]` ——
+  `run` 前归启动器，`run` 后**全部**原样给 run.py。
+  三处旧用法失效：① **`qqbot` 不带子命令不再启动**（以前会直接起程序，
+  想看一眼帮助却把机器人起起来了）；② **`qqbot run -- --port 555` 直接报错**
+  （`--` 不需要了，且它会被原样传给 run.py 让 argparse 误解）；
+  ③ **`--with-args` 移除**。
+  实现用 `_split_at_run()` 在 `run` 处切一刀（不用 `parse_known_args`，
+  因为它让 `--dir` 这类两边都有的参数语义模糊）。
+  `PACKAGING.md` 命令表重写（两份必须一致）。`test_launcher` 101 项。详见 CHANGELOG。
 - **2026-12-02** — **v1.7.1**：修第七轮审计唯一的实质未修项 **R-01** ——
   启动器原来按**可移动的 tag** 下载（`commit` 恒为空、`verify_sha256` 是死代码），
   和应用内更新器的「tag→commit 双源校验」强度不一致。
   现在改为 `resolve_tag_commit()` 解析后**按 commit 下载**，
   `check_digest()` 接 GitHub asset 的 `digest` 比对（不一致拒绝安装），
   安装完成打印 commit 短 SHA。端到端实测跑通真实安装。`test_launcher` 91 → 106。
-- **2026-12-01** — **v1.7.0**：修 3 个 P1 —— 门卫请求在限速之前（加三层独立闸：
-  每分钟/每小时/每天，超限返回 None 不吞消息）、门卫 **pickle 改 JSON**（旧 .pkl 拒绝加载，
-  `train_gate.py` 加 `--convert`）、云同步临时文件**不可预测名 + O_EXCL 排他创建**
-  （原先固定的 `.tmp` 名会被符号链接/硬链接劫持写到目录外，已用硬链接复现并验证）。
-  另：令牌不进日志文件（控制台仍打完整 + `run.py --show-token`）、
-  启动器 pip 检查改为拦截（`--skip-pip-check` 逃生门、版本读不出也 fail closed）、
-  **启动器可给主程序传参数**（`qqbot run -- --port 555` 或 `qqbot --with-args` 交互询问）。
-  `test_ai_gate` 86 / `test_launcher` 91 / `test_token_page` 28 / DOM 全绿。详见 CHANGELOG。
 
 ---
 

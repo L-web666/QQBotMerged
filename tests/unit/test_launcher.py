@@ -416,153 +416,10 @@ def main():
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
-    # ============ 把参数传给主程序（qqbot run -- --port 555）
-    print("\n[P] 启动器把参数透传给 run.py")
-    from qqbot_cli import cli as _cli
-
-    _parser = _cli.build_parser()
-
-    def _split(argv):
-        _args, _rest = _parser.parse_known_args(argv)
-        return _args, _rest
-
-    a, rest = _split(["run", "--", "--port", "555"])
-    check("`--` 之后的参数原样留下", rest == ["--port", "555"], repr(rest))
-
-    a, rest = _split(["run", "--port", "555"])
-    check("不写 `--` 也能用", rest == ["--port", "555"], repr(rest))
-
-    a, rest = _split(["--dir", "D:/bot", "run", "--", "--port", "777"])
-    check("启动器自己的 --dir 被吃掉", a.install_dir == "D:/bot", str(a.install_dir))
-    check("只把 --port 777 留给主程序", rest == ["--port", "777"], repr(rest))
-
-    a, rest = _split(["run", "--", "--host", "0.0.0.0", "--port", "9000"])
-    check("多个参数按顺序保留", rest == ["--host", "0.0.0.0", "--port", "9000"],
-          repr(rest))
-
-    a, rest = _split(["run"])
-    check("不传参数时为空列表", rest == [], repr(rest))
-
-    a, rest = _split(["run", "--", "--upgrade"])
-    check("`--` 之后的 --upgrade 归主程序", rest == ["--upgrade"], repr(rest))
-    check("启动器自己的 --upgrade 仍是 False", a.upgrade is False, str(a.upgrade))
-
-    # 各层都要把参数接力传下去，少一层就断在这儿
-    import inspect as _inspect
-    check("runner.launch 会把 extra_args 拼进命令",
-          "list(extra_args or [])" in _inspect.getsource(runner.launch), "")
-    check("do_run 会把 extra 交给 launch",
-          "runner.launch(install_dir, python, extra)" in
-          _inspect.getsource(_cli.do_run), "")
-    check("do_install 也能透传（装完自动启动时生效）",
-          "do_run(install_dir, extra=extra_args" in
-          _inspect.getsource(_cli.do_install), "")
-
-    # 帮助里必须写明怎么传，否则用户根本不知道有这个能力
-    import io as _io
-    import contextlib as _ctx
-    _buf = _io.StringIO()
-    with _ctx.redirect_stdout(_buf):
-        try:
-            _parser.parse_args(["--help"])
-        except SystemExit:
-            pass
-    _help = _buf.getvalue()
-    check("帮助里写了 `qqbot run -- --port 555`",
-          "qqbot run -- --port" in _help, "")
-    check("帮助里写了 --with-args 的用法",
-          "--with-args" in _help and "qqbot --with-args" in _help, "")
-
-    # ============ --with-args：启动前询问要传什么
-    print("\n[Q] --with-args 交互式输入参数")
-    import builtins as _builtins
-    _orig_input = _builtins.input
-
-    def _feed(value):
-        _builtins.input = lambda prompt="": value
-
-    _SPLIT_CASES = [
-        ("--port 555", ["--port", "555"]),
-        ("--host 0.0.0.0 --port 9000", ["--host", "0.0.0.0", "--port", "9000"]),
-        ("", []),
-        ("   ", []),
-        # 引号包住的路径要作为一整段，且引号被去掉
-        ('--dir "C:/my bot" run', ["--dir", "C:/my bot", "run"]),
-        ("--x 'a b'", ["--x", "a b"]),
-    ]
-    try:
-        for raw, expect in _SPLIT_CASES:
-            _feed(raw)
-            got = _cli._ask_extra_args()
-            check("切分 %r" % raw, got == expect, "得到 %r" % (got,))
-
-        # 异常输入不能让用户卡死
-        def _raise_eof(prompt=""):
-            raise EOFError()
-        _builtins.input = _raise_eof
-        check("按 Ctrl+D（EOF）返回空列表", _cli._ask_extra_args() == [], "")
-
-        def _raise_kb(prompt=""):
-            raise KeyboardInterrupt()
-        _builtins.input = _raise_kb
-        check("按 Ctrl+C 返回空列表", _cli._ask_extra_args() == [], "")
-    finally:
-        _builtins.input = _orig_input
-
-    print("\n[Q2] 带与不带 --with-args 的行为差异")
-    _orig_launch = runner.launch
-    _orig_installed2 = runner.is_installed
-    _orig_venv2 = _cli.paths.venv_python
-    _orig_exists2 = _cli.os.path.exists
-    _orig_marker2 = runner.read_marker
-    _captured = {}
-
-    def _fake_launch(install_dir, python, extra_args=None):
-        _captured["extra"] = extra_args
-        return 0
-
-    runner.launch = _fake_launch
-    runner.is_installed = lambda d: True
-    _cli.paths.venv_python = lambda d: "fake_python"
-    _cli.os.path.exists = lambda p: True
-    runner.read_marker = lambda d: {"tag": "test"}
-
-    def _should_not_ask(prompt=""):
-        raise AssertionError("不该问用户")
-
-    try:
-        # 不带 --with-args：一个提示都不该弹
-        _captured.clear()
-        _builtins.input = _should_not_ask
-        _cli.do_run("X:/fake", extra=None, ask_args=False)
-        check("不带 --with-args 时不弹提示", "extra" in _captured,
-              repr(_captured))
-
-        # 带 --with-args：会问，答案传下去
-        _captured.clear()
-        _feed("--port 7777")
-        _cli.do_run("X:/fake", extra=None, ask_args=True)
-        check("带 --with-args 时把输入传下去了",
-              _captured.get("extra") == ["--port", "7777"],
-              repr(_captured.get("extra")))
-
-        # 已经用 `-- 参数` 写了的，不再重复问
-        _captured.clear()
-        _builtins.input = _should_not_ask
-        _cli.do_run("X:/fake", extra=["--check"], ask_args=True)
-        check("已有显式参数时不再追问",
-              _captured.get("extra") == ["--check"], repr(_captured.get("extra")))
-    finally:
-        _builtins.input = _orig_input
-        runner.launch = _orig_launch
-        runner.is_installed = _orig_installed2
-        _cli.paths.venv_python = _orig_venv2
-        _cli.os.path.exists = _orig_exists2
-        runner.read_marker = _orig_marker2
-
     # ============ R-01：按 commit 下载，不按 tag
     # （第七轮审计唯一未修的实质问题）
     print("\n[R] 启动器按 commit 下载（不按可移动的 tag）")
+    from qqbot_cli import cli as _cli
     import inspect as _ins
     _fetch_src = _ins.getsource(fetch)
     _install_src = _ins.getsource(fetch.install_release)
@@ -626,6 +483,89 @@ def main():
     _cli_src = _ins.getsource(_cli.do_install)
     check("安装完成时显示来源提交",
           "来源提交" in _cli_src and "result[\"commit\"]" in _cli_src, "")
+
+    # ============ 命令规则：qqbot [启动器参数] run [给 run.py 的参数]
+    print("\n[S] 命令规则（在 run 处切一刀）")
+    _SPLIT = [
+        (["run"], ([], []), "只有 run"),
+        (["run", "--port", "8888"], ([], ["--port", "8888"]), "run + 主程序参数"),
+        (["--dir", "D:/x", "run", "--port", "8888"],
+         (["--dir", "D:/x"], ["--port", "8888"]), "--dir 写在 run 前"),
+        (["run", "--host", "0.0.0.0", "--port", "9000"],
+         ([], ["--host", "0.0.0.0", "--port", "9000"]), "多个主程序参数"),
+        (["run", "--dir", "D:/x"], ([], ["--dir", "D:/x"]),
+         "run 后面的 --dir 归 run.py（规则 B，没有例外）"),
+        (["init"], (["init"], None), "没写 run → None"),
+        ([], ([], None), "空参数 → None"),
+        (["--upgrade"], (["--upgrade"], None), "只有启动器参数 → None"),
+    ]
+    for _argv, _expect, _label in _SPLIT:
+        _got = _cli._split_at_run(_argv)
+        check(_label, _got == _expect, "%r → %r" % (_argv, _got))
+
+    print("\n[S2] 不带 run 时**绝不启动程序**")
+    _orig_launch2 = runner.launch
+
+    def _boom_launch(*a, **k):
+        raise AssertionError("不该启动程序")
+
+    runner.launch = _boom_launch
+    try:
+        for _argv, _label in [([], "qqbot"), (["--upgrade"], "qqbot --upgrade"),
+                              (["-v"], "qqbot -v")]:
+            try:
+                _rc = _cli.main(_argv)
+            except SystemExit as _exc:
+                _rc = _exc.code
+            except AssertionError:
+                _rc = "启动器居然启动了"
+            check("%s 不启动" % _label, _rc != "启动器居然启动了", str(_rc))
+    finally:
+        runner.launch = _orig_launch2
+
+    print("\n[S3] 旧写法 `run -- ...` 直接拒绝")
+    _orig_launch3 = runner.launch
+    runner.launch = _boom_launch
+    try:
+        for _argv, _label in [
+            (["run", "--", "--port", "555"], "qqbot run -- --port 555"),
+            (["run", "--"], "qqbot run --"),
+            (["--dir", "D:/x", "run", "--", "--check"],
+             "qqbot --dir D:/x run -- --check"),
+        ]:
+            try:
+                _rc = _cli.main(_argv)
+            except SystemExit as _exc:
+                _rc = _exc.code
+            except AssertionError:
+                _rc = "居然启动了"
+            check("%s 被拒（退出码 2）" % _label, _rc == 2, str(_rc))
+    finally:
+        runner.launch = _orig_launch3
+
+    print("\n[S4] --with-args 机制已移除")
+    _help_parser = _cli.build_parser()
+    _has_with_args = any("--with-args" in a.option_strings
+                         for a in _help_parser._actions)
+    check("--with-args 参数已不存在", not _has_with_args, "")
+    check("交互函数已删除", not hasattr(_cli, "_ask_extra_args"), "")
+
+    print("\n[S5] 帮助里写清了新规则")
+    import io as _io
+    import contextlib as _ctx
+    _buf2 = _io.StringIO()
+    with _ctx.redirect_stdout(_buf2):
+        try:
+            _help_parser.parse_args(["--help"])
+        except SystemExit:
+            pass
+    _help2 = _buf2.getvalue()
+    check("帮助里有 `qqbot run --port 8888`",
+          "qqbot run --port 8888" in _help2, "")
+    check("帮助里说明了不带 run 不启动",
+          "不带 run" in _help2 or "不带 run）" in _help2, "")
+    check("帮助里不再教 `--` 写法",
+          "run -- --port" not in _help2, "")
 
     print("\n" + "=" * 70)
     print(f"  通过 {len(PASSED)} 项，失败 {len(FAILED)} 项")

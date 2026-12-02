@@ -17,18 +17,36 @@ qqbot
 
 ## 命令
 
+规则只有一条：
+
+```
+qqbot [启动器参数] run [给 run.py 的参数]
+```
+
+- **`run` 前面**：启动器自己的参数（`--dir`、`--upgrade`、`--skip-pip-check`）
+- **`run` 后面**：**全部**原样交给 `run.py`，启动器不解释
+
 | 命令 | 作用 |
 |---|---|
-| `qqbot` | 没装过就走向导，装过了就直接启动 |
-| `qqbot init` | 重新走向导（不会删 `data/` 里的数据） |
-| `qqbot run` | 只启动，不问任何问题 |
+| `qqbot init` | 首次安装 / 重新走向导（不会删 `data/` 里的数据） |
+| `qqbot run` | 启动（用上次记住的安装目录） |
+| `qqbot --dir D:\bots\qq run` | 指定目录启动 |
+| `qqbot run --port 8888` | 临时换端口 |
+| `qqbot run --no-bots` | 只开网页后台，不连 QQ |
+| `qqbot run --check` | 只做自检，不启动 |
+| `qqbot run --show-token` | 打印网页访问令牌 |
 | `qqbot export` | 把 `config.json` 和 `data/` 导出成 zip 备份 |
 | `qqbot uninstall` | 卸载（会问要不要先导出数据） |
-| `qqbot --dir D:\bots\qq` | 直接指定安装目录（不追问；可以在一台机器上装多份） |
 | `qqbot --upgrade` | 重新下载最新版，保留 `config.json` 和 `data/` |
 | `qqbot --version` | 显示启动器版本 |
 
-安装目录会被**记住**，所以之后直接 `qqbot` 就能找到它；要换一份就用 `--dir`。
+**单独输入 `qqbot`（不带 `run`）不会启动程序** —— 只会提示你可以做什么。
+
+> 从 v2.0.0 起规则变了：以前 `qqbot` 会直接启动、参数要写成
+> `qqbot run -- --port 555`。现在启动必须明确写 `run`，参数直接跟在后面，
+> **不用再写 `--`**（写了会报错提示你去掉）。
+
+安装目录会被**记住**，所以之后直接 `qqbot run` 就能找到它；要换一份就用 `--dir`。
 
 ### 卸载
 
