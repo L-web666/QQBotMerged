@@ -68,6 +68,12 @@ DEFAULT_MODEL_PROMPT = """以下是一段群聊记录，最后一行是刚刚收
 _TRUE_WORDS = ("true", "yes", "1", "是", "需要", "应该", "该回", "回复")
 _FALSE_WORDS = ("false", "no", "0", "否", "不需要", "不用", "不该", "不回")
 
+# 本地后端拼文本时用几条上下文、每条最多多少字。
+# **必须与 `tools/train_gate.py` 的 `CONTEXT_LINES` / `CONTEXT_CHARS` 一致** ——
+# 训练和推理看到的"输入形态"不一样，模型就会判歪（原因见 `_judge_local`）。
+LOCAL_CONTEXT_LINES = 1
+LOCAL_CONTEXT_CHARS = 20
+
 
 def parse_decision(text: str) -> Optional[bool]:
     """把模型的输出解析成 True/False；认不出来返回 None。
@@ -416,6 +422,13 @@ class AIGate:
                              self.backend, elapsed, self.last_error or "未知原因")
             return None
 
+        # **在这里统一转成 Python 的 bool**（第二道保险）。
+        # 后端可能返回 numpy 的 `np.bool_`（本地模型算点积时很自然就会这样），
+        # 而调用方用的是 `if verdict is False:` —— `np.False_ is False` 是 False，
+        # 会被当成"既不是 True 也不是 False"，于是该拦的不拦。
+        # 在出口处转一次，以后加新后端也不会再踩。
+        result = bool(result)
+
         if result:
             self.stats["yes"] += 1
         else:
@@ -514,16 +527,39 @@ class AIGate:
             self._local = LocalGate(self._str("local_model"),
                                     self._str("local_config"),
                                     logger_obj=self.log)
-        # 本地模型训练时用的是"上下文 + 消息"拼起来的文本
-        parts = [h for h in (history or []) if h]
-        parts.append(message)
+        # 本地模型训练时用的是「消息 + 最近 1 条上下文（截到 20 字）」拼起来的文本。
+        #
+        # **消息放最前面、上下文只留很短一条**（2026-12-07 实测结论，与
+        # `tools/train_gate.py` 的 `CONTEXT_LINES` / `CONTEXT_CHARS` 必须一致）：
+        # 群消息一般只有十来个字，而 3 条上下文里的签到/抽奖模板有六七十字，
+        # 全给进去时向量主要在描述「上一个人在聊什么」，分类器于是学成了
+        # 「这个话题要不要接」而不是「这句话要不要回」—— 整群留出准确率从
+        # 84.7%（只喂消息）掉到 53.2%，比全判该回的 56.8% 还差。
+        ctx_chars = LOCAL_CONTEXT_CHARS
+        parts = [message]
+        # **取最后 N 条、保持时间正序** —— 与 `train_gate.build_text()` 完全对齐。
+        #
+        # 以前这里多写了个 `[::-1]`（倒序）。只取 1 条时看不出来（单个元素
+        # 倒序还是它自己），但哪天把 `LOCAL_CONTEXT_LINES` 调成 2 条以上，
+        # 训练端喂「旧→新」、推理端喂「新→旧」，模型就会静默判歪，
+        # 而且极难查（准确率悄悄掉，日志里看不出任何异常）。
+        # `tests/unit/test_ai_gate.py` 的 [I] 节会守住这条。
+        ctxs = [c for c in (history or []) if c]
+        for h in ctxs[-LOCAL_CONTEXT_LINES:] if LOCAL_CONTEXT_LINES > 0 else []:
+            parts.append(str(h)[:ctx_chars])
         text = "\n".join(parts)
 
         prob = self._local.decide(text)
         if prob is None:
             self.last_error = self._local._load_error or "本地模型判断失败"
             return None
-        return prob >= self._local.threshold
+        # **必须转成 Python 的 bool**：`prob` 是 numpy 的 float64，
+        # `np.float64 >= 0.46` 得到的是 **`np.bool_`**，不是 `bool`。
+        # 而调用方写的是 `if verdict is False:` —— `np.False_ is False` 是
+        # **False**，所以"不该回"的消息根本拦不住，门卫等于没开。
+        # 这个坑在 `test_ai_gate` 里也测不出来（`np.False_ == False` 是 True），
+        # 只有用真实模型跑才会暴露。
+        return bool(prob >= self._local.threshold)
 
     # ------------------------------------------------------------ 状态
     def status(self) -> Dict[str, Any]:

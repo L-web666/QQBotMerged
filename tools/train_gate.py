@@ -57,10 +57,21 @@ import sys
 DEFAULT_BASE_MODEL = "BAAI/bge-base-zh-v1.5"
 MIN_SAMPLES = 30          # 少于这个数不建议训（会过拟合）
 
+# 拼文本时用几条上下文、每条最多多少字（见 `build_text` 的实测数据）。
+# **训练与推理必须用同一组值** —— `core/ai_gate.py` 的
+# `LOCAL_CONTEXT_LINES` / `LOCAL_CONTEXT_CHARS` 是同一组数字，改这里要同步改那里。
+CONTEXT_LINES = 1
+CONTEXT_CHARS = 20
+
 
 # ---------------------------------------------------------------- 读数据
 def load_samples(path):
-    """读 JSONL；只保留标了 should_reply 的。"""
+    """读 JSONL；只保留标了 should_reply 的。
+
+    每条记录可以带一个可选的 `weight` 字段（正数，默认 1.0），
+    用来表达"这条样本有多可信 / 多重要"（见 `sample_weight_for()`）。
+    没有这个字段时行为与以前完全一致。
+    """
     rows = []
     skipped = {"not_json": 0, "no_label": 0, "empty": 0}
     with open(path, "r", encoding="utf-8") as fh:
@@ -81,23 +92,83 @@ def load_samples(path):
             if not text:
                 skipped["empty"] += 1
                 continue
-            rows.append({"text": text, "label": 1 if label else 0})
+            rows.append({"text": text, "label": 1 if label else 0,
+                         "weight": _weight_of(item),
+                         "group": str(item.get("group") or item.get("conv_key") or "")})
     return rows, skipped
 
 
-def build_text(item):
-    """把「上下文 + 当前消息」拼成一段给 bge 编码的文本。
+def _weight_of(item):
+    """读一条记录的可选权重。缺省 / 非法 / 非正数 → 1.0（即老行为）。"""
+    try:
+        value = float(item.get("weight", 1.0))
+    except (TypeError, ValueError):
+        return 1.0
+    return value if value > 0 else 1.0
 
-    **为什么要拼上下文**：单看「怎么办」「对」「卡住」根本判不了，
-    必须把前面几句一起给模型。上下文用换行分隔，让 bge 能看到整体语境。
+
+# ---------------------------------------------------------------- 样本权重
+# **为什么需要这个**：`class_weight="balanced"` 只平衡「该回 / 不该回」**两类**，
+# 但样本之间的**可信度**并不一样。已知的两种情况：
+#   · 群里只有 1 个人和机器人 —— 那实际上是私聊，几乎每条都该回，
+#     这类样本会把模型往"一律该回"上带，应该降权；
+#   · 没人工确认、只是规则/自动标注的样本，可信度低于人手工标过的。
+# 规则集中写在这里，造数据的脚本和训练共用一份，免得各写一套慢慢跑偏。
+WEIGHT_SINGLE_HUMAN_GROUP = 0.5   # 群内只有 1 个会说话的人类 → ×0.5
+WEIGHT_AUTO_LABELED = 0.8         # 规则/自动标注、未人工确认 → ×0.8
+
+
+def sample_weight_for(single_human_group=False, auto_labeled=False):
+    """按上面的规则算单条样本的权重。
+
+    两个标记都为 False 时返回 1.0（普通样本，等同于不设权重）。
+    要加新规则就改这里 + 上面的常量，别在调用方就地写魔数。
     """
-    parts = []
-    for ctx in (item.get("context") or []):
-        if isinstance(ctx, str) and ctx.strip():
-            parts.append(ctx.strip())
+    weight = 1.0
+    if single_human_group:
+        weight *= WEIGHT_SINGLE_HUMAN_GROUP
+    if auto_labeled:
+        weight *= WEIGHT_AUTO_LABELED
+    return weight
+
+
+def build_text(item, context_chars=CONTEXT_CHARS, context_lines=CONTEXT_LINES):
+    """把「当前消息 + 上下文」拼成一段给 bge 编码的文本。
+
+    **为什么把消息放最前面、而且只留很短的上下文**（2026-12-07 实测结论）：
+      这条消息本身通常只有 10 个字，而 3 条上下文里有「✅ 签到成功！……」
+      「🎰 消耗 10 分抽奖……」这类五六十字的模板。bge 会把整段当一句话编码，
+      上下文一长，向量就主要在描述"上一个人在聊什么"，分类器于是学成
+      「这个话题要不要接」而不是「这句话要不要回」。
+
+      在真实数据上实测（整群留出，见下方数据），上下文越长越差：
+
+          只有消息本身                84.7%
+          消息 + 最近 1 条上下文 10 字   77.5%
+          消息 + 最近 1 条上下文 20 字   76.6%
+          消息 + 全部 3 条上下文 20 字   54.1%   ← 比"全判该回"的 56.8% 还差
+          原来那样（上下文全量）         53.2%
+
+      所以现在：**消息放最前面**（bge 对开头的注意力更强），
+      上下文只保留**最新 1 条**并截到 `CONTEXT_CHARS` 字，
+      让「怎么办」「对」这类脱离语境判不了的消息还能看到上一个人在说什么，
+      同时不让签到模板把消息淹掉。
+
+    `context_chars=0` 或 `context_lines=0` 可以关掉上下文（老行为见 git 历史）。
+    推理端 `core/ai_gate.py` 的 `_judge_local` 用同样的方式拼，**两边必须一致**。
+    """
     message = item.get("message") or ""
+    parts = []
     if isinstance(message, str) and message.strip():
         parts.append(message.strip())
+
+    if context_lines > 0:
+        ctxs = [c.strip() for c in (item.get("context") or [])
+                if isinstance(c, str) and c.strip()]
+        for ctx in ctxs[-context_lines:]:
+            if context_chars and len(ctx) > context_chars:
+                ctx = ctx[:context_chars]
+            parts.append(ctx)
     return "\n".join(parts)
 
 
@@ -124,12 +195,17 @@ def encode_texts(texts, model_name, progress=None):
 
 
 # ---------------------------------------------------------------- 训练
-def train(vectors, labels, test_size=0.25, seed=42):
-    """训逻辑回归并做交叉验证 + 留出集评估。"""
+def train(vectors, labels, weights=None, test_size=0.25, seed=42):
+    """训逻辑回归并做交叉验证 + 留出集评估。
+
+    `weights`：每条样本的权重（可选）。不传 = 全部 1.0 = 老行为。
+    **注意交叉验证的 5 折不按群切分**，所以它偏乐观；真正该看的是
+    `holdout`（尤其是 `group_holdout`，按会话切分的那份）。
+    """
     try:
         import numpy as np
         from sklearn.linear_model import LogisticRegression
-        from sklearn.model_selection import cross_val_score, train_test_split
+        from sklearn.model_selection import GroupKFold, cross_val_score, train_test_split
         from sklearn.metrics import (accuracy_score, precision_score,
                                      recall_score, f1_score, confusion_matrix)
     except ImportError:
@@ -139,38 +215,60 @@ def train(vectors, labels, test_size=0.25, seed=42):
 
     X = np.asarray(vectors)
     y = np.asarray(labels)
+    sw = None if weights is None else np.asarray(weights, dtype=float)
 
     n_pos = int(y.sum())
     n_neg = len(y) - n_pos
 
     # 样本太少时不做交叉验证（意义不大）
-    clf = LogisticRegression(max_iter=2000, class_weight="balanced")
-    clf.fit(X, y)
+    def _fit(X_, y_, w_=None):
+        clf = LogisticRegression(max_iter=2000, class_weight="balanced")
+        clf.fit(X_, y_, sample_weight=w_)
+        return clf
+
+    clf = _fit(X, y, sw)
 
     result = {
         "samples": len(y),
         "positive": n_pos,
         "negative": n_neg,
     }
+    if sw is not None:
+        result["weighted"] = {
+            "min": float(sw.min()), "max": float(sw.max()),
+            "mean": float(sw.mean()), "sum": float(sw.sum()),
+            "below_one": int((sw < 1.0).sum()),
+        }
 
     # ---- 交叉验证（反映真实水平，比训练集准确率高）
     if len(y) >= MIN_SAMPLES and n_pos >= 5 and n_neg >= 5:
         folds = min(5, min(n_pos, n_neg))
         try:
-            scores = cross_val_score(clf, X, y, cv=folds, scoring="accuracy")
+            scores = cross_val_score(_fit(X, y, sw), X, y,
+                                     params={"sample_weight": sw},
+                                     cv=folds, scoring="accuracy")
             result["cv_folds"] = folds
             result["cv_accuracy"] = float(scores.mean())
             result["cv_std"] = float(scores.std())
         except Exception as exc:
-            result["cv_error"] = str(exc)
+            # 老版本 sklearn 不支持 params= 传样本权重时，退回不带权重的 CV
+            try:
+                scores = cross_val_score(_fit(X, y), X, y, cv=folds,
+                                         scoring="accuracy")
+                result["cv_folds"] = folds
+                result["cv_accuracy"] = float(scores.mean())
+                result["cv_std"] = float(scores.std())
+                result["cv_note"] = "交叉验证未使用样本权重"
+            except Exception:
+                result["cv_error"] = str(exc)
 
     # ---- 留出集（真正没见过的数据）
     if len(y) >= MIN_SAMPLES and n_pos >= 3 and n_neg >= 3:
         try:
-            X_tr, X_te, y_tr, y_te = train_test_split(
-                X, y, test_size=test_size, random_state=seed, stratify=y)
-            probe = LogisticRegression(max_iter=2000, class_weight="balanced")
-            probe.fit(X_tr, y_tr)
+            X_tr, X_te, y_tr, y_te, w_tr, _ = train_test_split(
+                X, y, sw if sw is not None else np.ones(len(y)),
+                test_size=test_size, random_state=seed, stratify=y)
+            probe = _fit(X_tr, y_tr, w_tr)
             pred = probe.predict(X_te)
             result["holdout"] = {
                 "test_samples": int(len(y_te)),
@@ -184,6 +282,62 @@ def train(vectors, labels, test_size=0.25, seed=42):
             result["holdout_error"] = str(exc)
 
     return clf, result
+
+
+def group_holdout(vectors, labels, groups, seed=42, weights=None, fraction=0.25):
+    """**按会话（群）整组切分**的留出评估 —— 这才是可信的性能估计。
+
+    为什么需要：同一个群里的对话高度相似（复读、互相接话、同一段话题），
+    随机切分会让测试集里混进训练集"看过"的句子，准确率虚高。
+    整群留出 = 模型真的没见过那个群，更接近线上第一次遇到新群的处境。
+
+    返回 dict；组太少或某一边没样本时返回 None。
+    """
+    import numpy as np
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import (accuracy_score, confusion_matrix, f1_score,
+                                 precision_score, recall_score)
+
+    X = np.asarray(vectors)
+    y = np.asarray(labels)
+    g = np.asarray(groups)
+    w = None if weights is None else np.asarray(weights, dtype=float)
+
+    uniq = sorted(set(g.tolist()))
+    if len(uniq) < 2:
+        return None
+    # 用固定种子抽若干个群当测试集，取样本量最接近 fraction 的那个组合
+    best = None
+    rng = np.random.RandomState(seed)
+    for _ in range(200):
+        pick = [u for u in uniq if rng.rand() < fraction]
+        if not pick or len(pick) == len(uniq):
+            continue
+        mask = np.isin(g, pick)
+        if mask.sum() < 3 or (~mask).sum() < 3:
+            continue
+        if len(set(y[mask].tolist())) < 2:
+            continue
+        size_gap = abs(mask.mean() - fraction)
+        if best is None or size_gap < best[0]:
+            best = (size_gap, pick)
+    if best is None:
+        return None
+    pick = best[1]
+    mask = np.isin(g, pick)
+    clf = LogisticRegression(max_iter=2000, class_weight="balanced")
+    clf.fit(X[~mask], y[~mask], sample_weight=None if w is None else w[~mask])
+    pred = clf.predict(X[mask])
+    return {
+        "test_groups": [str(p) for p in pick],
+        "test_samples": int(mask.sum()),
+        "train_samples": int((~mask).sum()),
+        "accuracy": float(accuracy_score(y[mask], pred)),
+        "precision": float(precision_score(y[mask], pred, zero_division=0)),
+        "recall": float(recall_score(y[mask], pred, zero_division=0)),
+        "f1": float(f1_score(y[mask], pred, zero_division=0)),
+        "confusion": confusion_matrix(y[mask], pred).tolist(),
+    }
 
 
 # ---------------------------------------------------------------- 评估报告
@@ -206,16 +360,30 @@ def print_report(result, save_path=""):
         print("  交叉验证准确率  %.1f%%  (±%.1f%%，%d 折)"
               % (result["cv_accuracy"] * 100, result["cv_std"] * 100,
                  result["cv_folds"]))
+        print("     （随机切分的 5 折 —— 同一个群的句子会同时出现在训练和验证里，")
+        print("       所以这个数字**偏乐观**，别拿它对外报。）")
         if result["cv_accuracy"] < 0.75:
             print("     ⚠️ 偏低。多半是数据问题，不是模型问题：")
             print("        · 标注前后不一致（同样的句子标了不同结果）")
             print("        · 样本太单一")
             print("        · 正负样本严重不平衡")
 
-    if "holdout" in result:
-        h = result["holdout"]
+    if "weighted" in result:
+        w = result["weighted"]
         print()
-        print("  留出集（%d 条没参与训练）" % h["test_samples"])
+        print("  样本权重  %.2f ~ %.2f（均值 %.2f，合计 %.1f；%d 条被降权）"
+              % (w["min"], w["max"], w["mean"], w["sum"], w["below_one"]))
+
+    for key, title in (("group_holdout", "整群留出（**最可信**，模型真的没见过这个群）"),
+                       ("holdout", "随机留出（偏乐观，仅供参考）")):
+        h = result.get(key)
+        if not h:
+            continue
+        print()
+        print("  %s：%d 条 / %d 条" % (title, h.get("test_samples", 0),
+                                       h.get("train_samples", 0))
+              if "train_samples" in h else
+              "  %s：%d 条" % (title, h["test_samples"]))
         print("    准确率 %.1f%%   精确率 %.1f%%   召回率 %.1f%%   F1 %.1f%%"
               % (h["accuracy"] * 100, h["precision"] * 100,
                  h["recall"] * 100, h["f1"] * 100))
@@ -230,7 +398,8 @@ def print_report(result, save_path=""):
                 print("       建议降低阈值（把 threshold 调小一点）")
         except Exception:
             pass
-    for key in ("cv_error", "holdout_error"):
+
+    for key in ("cv_error", "holdout_error", "group_holdout_error"):
         if key in result:
             print()
             print("  %s: %s" % (key, result[key]))
@@ -401,13 +570,25 @@ def main(argv=None):
 
     texts = [r["text"] for r in rows]
     labels = [r["label"] for r in rows]
+    weights = [r.get("weight", 1.0) for r in rows]
+    groups = [r.get("group") or "" for r in rows]
 
     print()
     vectors = encode_texts(texts, args.base_model, progress=progress)
 
     print()
     print("  训练分类器 …")
-    clf, result = train(vectors, labels)
+    use_weights = None if all(abs(w - 1.0) < 1e-9 for w in weights) else weights
+    clf, result = train(vectors, labels, weights=use_weights)
+
+    # ---- 整群留出：真正可信的性能估计（同一个群的样本只出现在一边）
+    if len(set(g for g in groups if g)) >= 2 and len(rows) >= MIN_SAMPLES:
+        try:
+            gh = group_holdout(vectors, labels, groups, weights=use_weights)
+            if gh:
+                result["group_holdout"] = gh
+        except Exception as exc:
+            result["group_holdout_error"] = str(exc)
 
     # ---- 保存
     #

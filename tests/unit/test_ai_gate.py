@@ -17,7 +17,8 @@ PROJECT = os.path.dirname(os.path.dirname(BASE))
 if PROJECT not in sys.path:
     sys.path.insert(0, PROJECT)
 
-from core.ai_gate import AIGate, parse_decision   # noqa: E402
+from core.ai_gate import (AIGate, parse_decision,
+                          LOCAL_CONTEXT_LINES, LOCAL_CONTEXT_CHARS)   # noqa: E402
 
 PASSED = []
 FAILED = []
@@ -344,6 +345,88 @@ def main():
     check("quota 里有每分钟/每小时/每天",
           all(k in q for k in ("per_minute", "per_hour", "per_day")), str(q))
     check("quota 记录了今日已用", "used_today" in q, str(q))
+
+    # ============ I. 本地后端：训练端与推理端的拼接必须一致
+    # **这条很容易踩**：`train_gate.py` 与 `ai_gate.py` 各拼一次文本，
+    # 任何一边改（顺序、条数、截断长度）都会让"训练时学的"和"推理时喂的"
+    # 不是一回事 —— 准确率会悄悄掉，日志里看不出任何异常。
+    # 真的出过一次：推理端多了个 `[::-1]`，只取 1 条上下文时看不出来，
+    # 调成 2 条以上就会把上下文顺序弄反。
+    print("\n[I] 本地后端：训练端与推理端的拼接一致")
+    try:
+        from tools import train_gate as _train_gate
+
+        check("常数一致（上下文条数）",
+              _train_gate.CONTEXT_LINES == LOCAL_CONTEXT_LINES,
+              "%s vs %s" % (_train_gate.CONTEXT_LINES, LOCAL_CONTEXT_LINES))
+        check("常数一致（每条截断字数）",
+              _train_gate.CONTEXT_CHARS == LOCAL_CONTEXT_CHARS,
+              "%s vs %s" % (_train_gate.CONTEXT_CHARS, LOCAL_CONTEXT_CHARS))
+
+        def _infer_text(history, message, lines, chars):
+            """按 `_judge_local` 的规则拼（与实现同构，参数化便于测多条）。"""
+            parts = [message]
+            ctxs = [c for c in (history or []) if c]
+            if lines > 0:
+                for h in ctxs[-lines:]:
+                    parts.append(str(h)[:chars])
+            return "\n".join(parts)
+
+        _history = ["第一条", "第二条", "第三条"]
+        for _lines in (0, 1, 2, 3):
+            _t = _train_gate.build_text(
+                {"context": _history, "message": "怎么办"},
+                context_lines=_lines, context_chars=_train_gate.CONTEXT_CHARS)
+            _i = _infer_text(_history, "怎么办", _lines, LOCAL_CONTEXT_CHARS)
+            check("取 %d 条上下文时两边一致" % _lines, _t == _i,
+                  "%r vs %r" % (_t, _i))
+
+        check("空上下文时一致",
+              _train_gate.build_text({"context": [], "message": "你好"}) ==
+              _infer_text([], "你好", LOCAL_CONTEXT_LINES, LOCAL_CONTEXT_CHARS), "")
+        check("上下文含空串时一致",
+              _train_gate.build_text(
+                  {"context": ["", "  ", "有效"], "message": "好"}) ==
+              _infer_text(["", "  ", "有效"], "好",
+                          LOCAL_CONTEXT_LINES, LOCAL_CONTEXT_CHARS), "")
+    except ImportError as exc:
+        check("能导入 tools/train_gate.py", False, str(exc))
+
+    # ============ J. 返回值必须是 Python 的 bool，不能是 numpy 的
+    # **为什么单独测这个**：调用方写的是 `if verdict is False:`，
+    # 而 `np.False_ is False` 是 **False** —— numpy 的假值会被当成
+    # "既不是真也不是假"，于是"不该回"的消息**根本拦不住**。
+    # 用 `==` 测不出来（`np.False_ == False` 是 True），必须用 `is`。
+    # 真实模型（纯 numpy 算点积）就会返回 `np.bool_`，这个坑真踩过。
+    print("\n[J] 判断结果是 Python 原生 bool（不是 numpy 的）")
+    try:
+        import numpy as _np
+
+        class _NumpyGate(AIGate):
+            """本地后端返回 numpy 布尔，模拟真实模型的行为。"""
+
+            def _judge_local(self, message, history):
+                # 模拟 `prob >= threshold`：numpy float64 比较后得到 np.bool_
+                return _np.float64(0.3) >= 0.5
+
+        _g = _NumpyGate({"mode": "enforce", "backend": "local",
+                         "local_model": "x", "local_config": "x"})
+        _r = _g.judge("测试", [])
+        check("返回值不是 None", _r is not None, str(_r))
+        check("返回值的类型是内置 bool", type(_r) is bool, type(_r).__name__)
+        check("`is False` 判定成立（调用方就是这么写的）", _r is False, repr(_r))
+
+        class _NumpyGateTrue(AIGate):
+            def _judge_local(self, message, history):
+                return _np.float64(0.9) >= 0.5
+
+        _g2 = _NumpyGateTrue({"mode": "enforce", "backend": "local",
+                              "local_model": "x", "local_config": "x"})
+        _r2 = _g2.judge("测试", [])
+        check("真值时类型也是内置 bool", type(_r2) is bool, type(_r2).__name__)
+        check("`is True` 判定成立", _r2 is True, repr(_r2))
+    except ImportError:
+        print("      （没装 numpy，跳过）")
 
     print("\n" + "=" * 70)
     print(f"  通过 {len(PASSED)} 项，失败 {len(FAILED)} 项")

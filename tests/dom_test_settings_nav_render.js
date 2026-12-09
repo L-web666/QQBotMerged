@@ -34,18 +34,28 @@ function makeElement(tag) {
     addEventListener(t, fn) { (node._listeners[t] = node._listeners[t] || []).push(fn); },
     removeEventListener() {},
     /* 关键：settings.js 的 renderNav() 靠 querySelectorAll('.cfg-section')
-       收集卡片。桩必须真的从 innerHTML 里解析出这些卡片，否则导航永远是空的。 */
+       收集卡片。桩必须真的从 innerHTML 里解析出这些卡片，否则导航永远是空的。
+       **属性按名字逐个抓，不依赖顺序** —— 以前写死成
+       `data-section/title/icon/perbot` 必须紧挨着，后来加了个 `data-group`
+       就整片匹配不上、卡片数变成 0，测试跟着实现一起碎。 */
     querySelectorAll(sel) {
       if (sel === '.cfg-section') {
         const out = [];
-        const re = /<div class="card cfg-section" data-section="([^"]*)" data-title="([^"]*)" data-icon="([^"]*)" data-perbot="([^"]*)">/g;
-        let m;
-        while ((m = re.exec(node._html)) !== null) {
+        const blockRe = /<div class="card cfg-section"([^>]*)>/g;
+        let block;
+        while ((block = blockRe.exec(node._html)) !== null) {
+          const attrs = block[1];
+          const pick = (name) => {
+            const m = new RegExp(name + '="([^"]*)"').exec(attrs);
+            return m ? m[1] : '';
+          };
           const card = makeElement('div');
-          card.setAttribute('data-section', m[1]);
-          card.setAttribute('data-title', m[2]);
-          card.setAttribute('data-icon', m[3]);
-          card.setAttribute('data-perbot', m[4]);
+          card.setAttribute('data-section', pick('data-section'));
+          card.setAttribute('data-title', pick('data-title'));
+          card.setAttribute('data-icon', pick('data-icon'));
+          card.setAttribute('data-perbot', pick('data-perbot'));
+          card.setAttribute('data-group', pick('data-group'));
+          card.setAttribute('data-group-label', pick('data-group-label'));
           out.push(card);
         }
         return out;
@@ -70,10 +80,25 @@ function el(id) { return elements[id] || (elements[id] = makeElement('div')); }
 // 解析 form.innerHTML 里生成的卡片（{key,title,icon,perbot}）
 function parseCards(html) {
   const out = [];
-  const re = /<div class="card cfg-section" data-section="([^"]*)" data-title="([^"]*)" data-icon="([^"]*)" data-perbot="([^"]*)">/g;
-  let m;
-  while ((m = re.exec(html)) !== null) {
-    out.push({ key: m[1], title: m[2], icon: m[3], perBot: m[4] === '1' });
+  // **按属性逐个抓，不依赖属性顺序**。以前这里把顺序写死了
+  // （data-section/title/icon/perbot 必须紧挨着），后来加了个 data-group
+  // 就整片匹配不上、卡片数变成 0 —— 测试跟着实现改动一起碎，反而看不出真问题。
+  const blockRe = /<div class="card cfg-section"([^>]*)>/g;
+  let block;
+  while ((block = blockRe.exec(html)) !== null) {
+    const attrs = block[1];
+    const get = (name) => {
+      const m = new RegExp(name + '="([^"]*)"').exec(attrs);
+      return m ? m[1] : '';
+    };
+    out.push({
+      key: get('data-section'),
+      title: get('data-title'),
+      icon: get('data-icon'),
+      group: get('data-group'),
+      groupLabel: get('data-group-label'),
+      perBot: get('data-perbot') === '1',
+    });
   }
   return out;
 }
@@ -200,6 +225,25 @@ function main() {
   check('卡片有 data-icon', cards.every((c) => c.icon), '');
   check('卡片有 data-perbot',
         cards.every((c) => c.perBot === true || c.perBot === false), '');
+
+  console.log('\n[4b] 卡片与导航带上了大分类');
+  check('每张卡片都有 data-group', cards.every((c) => !!c.group),
+        cards.filter((c) => !c.group).map((c) => c.key).join(','));
+  check('每张卡片都有 data-group-label', cards.every((c) => !!c.groupLabel), '');
+  const navHtml = el('settingsNavList').innerHTML;
+  const groupHeads = [];
+  const ghRe = /<div class="settings-nav-group">([^<]*)<\/div>/g;
+  let gh;
+  while ((gh = ghRe.exec(navHtml)) !== null) groupHeads.push(gh[1]);
+  check('导航里画出了大类标题', groupHeads.length > 0, String(groupHeads.length));
+  check('大类标题不重复', new Set(groupHeads).size === groupHeads.length,
+        groupHeads.join(' / '));
+  check('「先做这些」在第一个', groupHeads[0] === '先做这些',
+        groupHeads.join(' / '));
+  const expectGroups = new Set(cards.map((c) => c.groupLabel));
+  check('导航里的标题数量 = 卡片涉及的分类数',
+        groupHeads.length === expectGroups.size,
+        groupHeads.length + ' vs ' + expectGroups.size);
 
   console.log('\n[5] 搜索过滤后导航同步收缩');
   el('settingsSearch').value = 'token';

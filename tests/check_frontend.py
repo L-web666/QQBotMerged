@@ -109,6 +109,36 @@ def main():
     else:
         print("✅ 所有配置项都已归入设置页分组")
 
+    # ---- 分组的大类归属（19 个分组要能分到 5 大类里，漏登记会掉进"其它"）----
+    ungrouped = [s["key"] for s in payload_sections
+                 if not s.get("group") or s.get("group") == "other"]
+    if ungrouped:
+        print(f"\n❌ 这些分组没有登记到 SECTION_GROUPS（会落到「其它」）：{ungrouped}")
+        FAILED.append(f"未登记大类的分组：{ungrouped}")
+    else:
+        groups = schema.section_groups_payload()
+        print(f"✅ {len(payload_sections)} 个分组都归入了 "
+              f"{len(groups)} 大类（{'、'.join(g['label'] for g in groups)}）")
+
+    # 反查表不能登记不存在的分组（改名/删除分组时容易忘）
+    stray = [k for k in schema.SECTION_TO_GROUP
+             if k not in schema.SECTION_ORDER]
+    if stray:
+        print(f"\n❌ SECTION_GROUPS 里登记了不存在的分组：{stray}")
+        FAILED.append(f"登记了不存在的大类分组：{stray}")
+    else:
+        print("✅ 大类里没有登记不存在的分组")
+
+    # 每个分组只能属于一个大类（重复登记会让它出现两次或归属不确定）
+    all_listed = [sec for g in schema.section_groups_payload()
+                  for sec in g["sections"]]
+    dup = sorted({x for x in all_listed if all_listed.count(x) > 1})
+    if dup:
+        print(f"\n❌ 这些分组在多个大类里重复出现：{dup}")
+        FAILED.append(f"重复登记的大类分组：{dup}")
+    else:
+        print("✅ 每个分组只属于一个大类")
+
     # ---- 切换机器人后，按机器人的页面必须自动刷新 ----
     def has_onchange(source: str, call: str) -> bool:
         """页面里注册了 U.ActiveBot.onChange(...)，且回调里调用了指定函数。"""

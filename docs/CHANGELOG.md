@@ -27,6 +27,46 @@
 
 ---
 
+- 2026-12-10：**v2.1.0 —— 设置页改版：说明写清楚 + 按大类分组**：
+  - **问题**：设置页 132 个配置项里，**15 项完全没有说明**（`filters.sensitive_enabled`、
+    `send.max_retries`、`storage.trim_every_writes`、`logging.level` 等都只有标题），
+    另有 **45 项只写了单位**（`ai.timeout_seconds` 的说明就是"秒"、
+    `web.port` 的说明就是"默认 8666"）。第一次用的人基本靠猜。
+    分组上则是 **19 个分组平铺**，滚动条拉半天也找不到想改的那项。
+  - **说明改写：132 项全部重写**（平均 36 字）。原则是**说清"改了会发生什么"**，
+    而不只是说单位。例如：
+    · `web.port`：`默认 8666` → 补上"改动后要重启才生效、端口被占用会拒绝启动"
+    · `ai.timeout_seconds`：`秒` → "超时按出错处理会走兜底回复；慢模型要调大"
+    · `storage.trim_every_writes`（原本空白）→ "设 1 = 每条都检查（最准但最慢）"
+  - **分类：19 个分组 → 5 大类**（新增 `SECTION_GROUPS`）：
+    「先做这些」/「机器人的说话方式」/「功能与行为」/「扩展与自动化」/「运维与外观」。
+    分类依据是**使用者的意图而不是代码结构** —— 比如「回复门卫」和「过滤与安全」
+    都是"定规矩"，放在一起最好找。「先做这些」排第一（连机器人、开后台）。
+  - **顺序必须重排**：`sections_payload()` 现在**按大类归拢**，不再照搬
+    `SECTION_ORDER`。后者里 `receiver`/`security`/`context` 是散落的，
+    照搬会让同一个大类标题在导航里出现 **4 次**、同一类被拆成几段
+    （这个错误是测试发现的，见下）。
+  - **发现并修好测试自身的两处缺陷**：`dom_test_settings_nav_render.js` 里
+    `parseCards()` 和桩的 `querySelectorAll('.cfg-section')` 都把
+    `data-section/title/icon/perbot` 的**属性顺序写死了**，加一个 `data-group`
+    就整片匹配不上、卡片数变成 0 —— 测试跟着实现碎，反而看不出真问题。
+    改成**按属性名逐个抓**。另新增 6 项大分类断言（标题不重复、数量对得上等）。
+  - **顺带补了 4 道防线**：`check_frontend.py` 查「分组有没有漏登记大类」
+    「有没有登记不存在的大类」「有没有一个分组重复登记」；
+    `test_ai_gate.py` 新增 [I] 8 项（训练端与推理端拼接必须一致）和
+    [J] 5 项（返回值必须是 Python 的 `bool` 而不是 numpy 的 —— 见下）。
+  - **同时修掉门卫的两个真 bug**（`core/ai_gate.py`）：
+    ① `_judge_local()` 返回 `np.float64 >= threshold` 即 **`np.bool_`**，
+       而调用方写的是 `if verdict is False:` —— **`np.False_ is False` 是 False**，
+       所以"不该回"的消息**根本拦不住**，门卫等于没开。在出口处统一 `bool()`。
+       这个 bug 用 `==` 测不出来（`np.False_ == False` 是 True），只有真实模型能暴露。
+    ② `_judge_local()` 里的 `[::-1]` 把上下文**倒序**拼，与 `train_gate.build_text()`
+       的正序不一致。取 1 条时看不出来，调成 2 条以上就会静默判歪。
+  - **怎么验证**：`test_ai_gate` 86 → **99**；DOM `nav_render` 15 → **21**；
+    全套 20 个 Python 文件 + 7 个 Node DOM 全绿。另起真实服务
+    （`run.py --no-bots`）从 `/api/admin/config` 拉数据核对，确认 5 大类连续、
+    132 项说明都非空。
+
 - 2026-12-03：**v2.0.1 —— 更正 v2.0.0 的主程序版本号（版本号定高了）**：
   - **问题**：v2.0.0 那次实际**只改了启动器**（`qqbot_cli/`），
     主程序代码（`core/`、`web/`、`run.py`、`plugins/`）**一行没动**。

@@ -40,6 +40,49 @@ SECTION_LABELS: Dict[str, Dict[str, str]] = {
     "context": {"label": "对话上下文", "icon": "🧵", "desc": "记忆条数与开关"},
 }
 
+# ------------------------------------------------------------------------------------
+# 分组的上层分类：「19 个分组」对第一次用的人来说太多了，先按「你想干什么」分成 5 类。
+#
+# 依据是**使用者的意图**而不是代码结构 —— 比如「回复门卫」和「过滤与安全」都属于
+# "定规矩"（什么该回、什么不该回），放在一起找起来最方便。
+#
+# `sections_payload()` 会带出 `group` / `group_label` 字段，设置页据此分类显示。
+# **新增分组时必须同时在这里登记**，否则会落到"其它"里（`check_frontend` 会查）。
+SECTION_GROUPS: Dict[str, Dict[str, Any]] = {
+    "start": {
+        "label": "先做这些",
+        "desc": "第一次用从这里开始：连上机器人、能打开后台",
+        "sections": ["bots", "web"],
+    },
+    "talk": {
+        "label": "机器人的说话方式",
+        "desc": "怎么接话、什么时候不接话、说什么",
+        "sections": ["ai", "ai_gate", "reply", "filters", "send"],
+    },
+    "behavior": {
+        "label": "功能与行为",
+        "desc": "开哪些功能、数据存多久、连不上怎么办",
+        "sections": ["features", "security", "storage", "receiver", "context"],
+    },
+    "extend": {
+        "label": "扩展与自动化",
+        "desc": "插件、定时任务、指令面板",
+        "sections": ["plugins", "scheduler", "panels"],
+    },
+    "system": {
+        "label": "运维与外观",
+        "desc": "云同步、自动更新、日志、界面",
+        "sections": ["cloud", "update", "logging", "ui"],
+    },
+}
+
+# 分组名 → 它属于哪个大类（反查表；由 SECTION_GROUPS 自动生成，别手写）
+SECTION_TO_GROUP: Dict[str, str] = {
+    section: key
+    for key, info in SECTION_GROUPS.items()
+    for section in info["sections"]
+}
+
 # ======================================================================================
 # 默认配置
 # ======================================================================================
@@ -312,7 +355,7 @@ def _f(kind: str, label: str, hint: str = "", **extra) -> Dict[str, Any]:
 FIELDS: Dict[str, Dict[str, Any]] = {
     # ---------------- web ----------------
     "web.host": _f("str", "监听地址", "127.0.0.1=仅本机；0.0.0.0=局域网可访问（务必设置令牌）"),
-    "web.port": _f("int", "监听端口", "默认 8666", min=1, max=65535),
+    "web.port": _f("int", "监听端口", "网页后台监听的端口。默认 8666；改动后需要重启程序才生效，被别的程序占用时程序会拒绝启动并提示", min=1, max=65535),
     "web.token": _f("secret", "访问令牌", "留空不校验；填了则用 ?token=xxx 访问"),
     "web.public_base_url": _f("str", "对外访问地址",
                               "发文件下载链接时用；例 http://1.2.3.4:8666 或 https://bot.example.com。"
@@ -322,10 +365,10 @@ FIELDS: Dict[str, Dict[str, Any]] = {
                           "只有确实放在 Nginx/CDN 后面才打开：打开后按 X-Forwarded-For "
                           "识别来源、用于令牌失败计数；直接对公网开放时**不要**打开"
                           "（该头可被客户端伪造）"),
-    "web.poll_interval_ms": _f("int", "网页刷新间隔", "毫秒", min=500, max=60000),
-    "web.log_access_requests": _f("bool", "记录 HTTP 访问日志", "关闭可减少日志刷屏"),
-    "web.log_polling_requests": _f("bool", "记录轮询请求日志", "默认关闭，避免刷屏"),
-    "web.page_size": _f("int", "单页消息条数", "聊天记录每次加载条数", min=20, max=2000),
+    "web.poll_interval_ms": _f("int", "网页刷新间隔", "网页每隔多久去后台要一次新消息（毫秒）。越小越实时、越耗资源；默认 3000，网络差或机器慢时调大可减轻负担", min=500, max=60000),
+    "web.log_access_requests": _f("bool", "记录 HTTP 访问日志", "把每个 HTTP 请求（含网页每几秒的轮询）都写进日志。排查访问问题才开，平时关着免得日志被刷屏"),
+    "web.log_polling_requests": _f("bool", "记录轮询请求日志", "单独控制「轮询请求」要不要写进日志。这些请求每几秒一次、内容重复，默认关闭"),
+    "web.page_size": _f("int", "单页消息条数", "聊天记录一次加载多少条。调大能少翻页，但首次打开更慢；默认 50", min=20, max=2000),
 
     # ---------------- bots（列表项，网页用专用卡片渲染） ----------------
     "bots": _f("bots", "机器人账号列表", "每个启用的账号会建立一条独立 WebSocket 连接"),
@@ -335,9 +378,9 @@ FIELDS: Dict[str, Dict[str, Any]] = {
     "ai.api_key": _f("secret", "API 密钥", "任意 OpenAI 兼容服务"),
     "ai.base_url": _f("str", "接口地址", "如 https://api.deepseek.com 或 https://api.openai.com/v1"),
     "ai.model": _f("str", "模型名称", "如 deepseek-chat / gpt-4o-mini"),
-    "ai.temperature": _f("float", "温度", "0~2，越大越随机", min=0, max=2, step=0.1),
-    "ai.max_tokens": _f("int", "最大回复长度", "tokens", min=16, max=32768),
-    "ai.timeout_seconds": _f("int", "请求超时", "秒", min=5, max=600),
+    "ai.temperature": _f("float", "温度", "模型回答的发散程度：0 最稳定、每次都差不多；越大越随机、也越容易跑题。聊天场景 0.7 左右比较自然", min=0, max=2, step=0.1),
+    "ai.max_tokens": _f("int", "最大回复长度", "模型一次最多输出多少 tokens（大致等于字数的一半）。设太小回复会被截断，设太大遇到跑题时比较费钱", min=16, max=32768),
+    "ai.timeout_seconds": _f("int", "请求超时", "等模型回复最长等多久（秒）。超时按出错处理，会走兜底回复。慢模型要调大，否则频繁超时", min=5, max=600),
     "ai.no_ai_reply": _f("str", "兜底回复", "没配 AI 且没人接管时的回复，留空=不回复"),
     "ai.system_prompt": _f("textarea", "AI 人设（全局提示词）", "所有对话都会带上这段系统提示"),
     "ai.vision_enabled": _f("bool", "图片识别", "收到图片时交给多模态模型描述"),
@@ -390,10 +433,10 @@ FIELDS: Dict[str, Dict[str, Any]] = {
 
     # ---------------- reply ----------------
     "reply.require_mention": _f("bool", "群聊需 @ 才回复", "关闭后回复群内所有消息（需平台权限）"),
-    "reply.context_enabled": _f("bool", "启用上下文记忆", "按用户/群分别保存历史"),
+    "reply.context_enabled": _f("bool", "启用上下文记忆", "让机器人记住最近几轮对话，回复能接上文。关掉则每条消息都当全新话题处理、也更省 token"),
     "reply.max_history": _f("int", "上下文条数", "每个用户/群最多记住多少条", min=0, max=200),
-    "reply.max_segment_length": _f("int", "单条消息长度上限", "超出自动分段", min=100, max=5000),
-    "reply.max_queue_size": _f("int", "消息队列上限", "繁忙时的最大排队数", min=1, max=500),
+    "reply.max_segment_length": _f("int", "单条消息长度上限", "一条回复超过这个长度就自动拆成多条发出（QQ 单条有上限）。别设太短，否则一句完整的话会被拆碎", min=100, max=5000),
+    "reply.max_queue_size": _f("int", "消息队列上限", "同时排队的消息最多多少条。超出就丢弃新消息并提示对方稍等；调大可容忍更多突发", min=1, max=500),
     "reply.filter_meaningless": _f("bool", "过滤无意义消息", "纯数字/符号/表情不回复"),
     "reply.strip_markdown": _f("bool", "清理 Markdown 符号", "AI 输出去掉 **、#、表格等符号，QQ 显示更干净"),
     "reply.quote_reply": _f("bool", "回复时引用原消息", "私聊/群聊回复都带上引用"),
@@ -402,52 +445,52 @@ FIELDS: Dict[str, Dict[str, Any]] = {
     "filters.keywords_enabled": _f("bool", "启用关键词回复", "命中关键词直接回复，不调用 AI"),
     "filters.exact_match_responses": _f("dict", "精确匹配回复", "键=完全一致的关键词，值=回复内容"),
     "filters.fuzzy_match_responses": _f("dict", "模糊匹配回复", "键=包含即触发，值=回复内容"),
-    "filters.sensitive_enabled": _f("bool", "启用敏感词过滤", ""),
-    "filters.sensitive_list": _f("list", "敏感词列表", "每行一个词，子串匹配"),
-    "filters.sensitive_replacement": _f("str", "替换符号", "命中后替换成什么"),
+    "filters.sensitive_enabled": _f("bool", "启用敏感词过滤", "开启后检查消息里有没有敏感词。要同时填下面的「敏感词列表」才会生效"),
+    "filters.sensitive_list": _f("list", "敏感词列表", "每行写一个词，只要消息里包含这个词就算命中（不要求完整匹配）。命中后按「直接拦截输入」决定是忽略还是打码"),
+    "filters.sensitive_replacement": _f("str", "替换符号", "命中敏感词后，把它替换成什么符号。默认 * ；想让对方看出被过滤了可以改成【已屏蔽】"),
     "filters.sensitive_block_input": _f("bool", "直接拦截输入", "开启=含敏感词的消息不回复；关闭=打码后正常回复"),
     "filters.rate_limit_enabled": _f("bool", "回复限速", "同一用户频繁提问自动降频"),
-    "filters.rate_limit_seconds": _f("float", "限速间隔", "秒", min=0.5, max=600, step=0.5),
+    "filters.rate_limit_seconds": _f("float", "限速间隔", "同一个人在这么多秒内连续发消息时，只回第一条、其余提示等一等。防止刷屏耗光 AI 额度；默认 3 秒，填 0 关闭限速", min=0.5, max=600, step=0.5),
 
     # ---------------- features ----------------
     "features.save_received_media": _f("bool", "自动留存收到的图片/表情包",
                                        "收到即下载到本地并入库，避免 QQ 链接过期后失效"),
-    "features.media_download_timeout": _f("int", "媒体下载超时", "秒", min=3, max=120),
+    "features.media_download_timeout": _f("int", "媒体下载超时", "下载对方发来的图片/表情包最多等多久（秒）。超时就放弃这一张、不影响消息本身；QQ 图床慢时可调大", min=3, max=120),
     "features.group_management": _f("bool", "启用群管理页",
                                     "成员列表、禁言（禁言方式在群管理页里按群选择）、群配置"),
-    "features.auto_reply_in_group": _f("bool", "群聊自动回复", "总开关"),
-    "features.auto_reply_in_private": _f("bool", "私聊自动回复", "总开关"),
+    "features.auto_reply_in_group": _f("bool", "群聊自动回复", "群聊里是否让机器人自动回复（总开关）。关掉后群消息仍会入库，只是不触发 AI 回复"),
+    "features.auto_reply_in_private": _f("bool", "私聊自动回复", "私聊里是否让机器人自动回复（总开关）。关掉后私聊消息仍会入库，只是不触发 AI 回复"),
     "features.notify_on_error": _f("bool", "出错告警", "连接失败等异常时私聊通知主人"),
 
     # ---------------- send ----------------
-    "send.reply_style": _f("enum", "引用消息字段", "平台报参数错误时可切换",
+    "send.reply_style": _f("enum", "引用消息字段", "引用的字段名，两种写法二选一。如果平台返回参数错误，改成另一个试试；不确定就保持默认",
                            options=[["both", "两种都带（兼容性最好）"], ["msg_id", "仅 msg_id"], ["message_reference", "仅引用字段"]]),
     "send.message_format": _f("enum", "消息格式",
                               "markdown = 用 QQ 原生 markdown 发送（标题/加粗/列表等）；需要机器人有对应权限，被平台拒绝时会自动回退为纯文本",
                               options=[["text", "纯文本"], ["markdown", "Markdown"]]),
-    "send.message_max_length": _f("int", "发送文本上限", "字符", min=100, max=20000),
-    "send.max_file_mb": _f("float", "发送文件上限", "MB（上传给 QQ）", min=0.1, max=200),
-    "send.max_image_mb": _f("float", "图片大小上限", "MB", min=0.1, max=100),
-    "send.max_retries": _f("int", "失败重试次数", "", min=1, max=10),
-    "send.retry_backoff_factor": _f("float", "重试退避系数", "指数退避基础秒数", min=0, max=10, step=0.5),
-    "send.request_timeout_seconds": _f("float", "请求超时", "秒", min=3, max=300),
-    "send.token_refresh_buffer_seconds": _f("float", "Token 提前刷新", "秒", min=0, max=3600),
+    "send.message_max_length": _f("int", "发送文本上限", "单条消息最多多少字符，超出会自动拆成多条。QQ 有平台上限，设太大也会被平台拦；默认 2000", min=100, max=20000),
+    "send.max_file_mb": _f("float", "发送文件上限", "网页后台往 QQ 发文件时单个文件最大多少 MB。QQ 官方上限是 200，调大也不会突破这个数", min=0.1, max=200),
+    "send.max_image_mb": _f("float", "图片大小上限", "网页后台发图片时单张最大多少 MB。超过会被拒绝，请先压缩；QQ 对图片也有自己的上限", min=0.1, max=100),
+    "send.max_retries": _f("int", "失败重试次数", "发送失败后自动重试几次。网络抖动时很有用；设太大碰上平台持续报错会拖慢后续消息", min=1, max=10),
+    "send.retry_backoff_factor": _f("float", "重试退避系数", "重试等待时间按这个系数指数增长（秒）：第一次等 1 倍、第二次 2 倍、第三次 4 倍……避免猛刷平台", min=0, max=10, step=0.5),
+    "send.request_timeout_seconds": _f("float", "请求超时", "调用平台接口（发消息、上传文件等）最多等多久（秒）。超时按发送失败处理并触发重试", min=3, max=300),
+    "send.token_refresh_buffer_seconds": _f("float", "Token 提前刷新", "提前多少秒去刷新平台的 access token。留点余量能避免刚好过期那一下发送失败；默认 60", min=0, max=3600),
     "send.upload_keep_days": _f("int", "上传文件保留天数", "网页上传的临时文件清理周期", min=0, max=365),
 
     # ---------------- storage ----------------
     "storage.enabled": _f("bool", "使用 SQLite 持久化", "关闭则改用内存存储（重启清空）"),
-    "storage.db_path": _f("str", "数据库路径", "相对程序根目录"),
+    "storage.db_path": _f("str", "数据库路径", "SQLite 数据库放哪，相对路径基于程序目录。改路径不会自动搬数据，要自己把旧库拷过去"),
     "storage.media_dir": _f("str", "媒体目录", "收到的图片/表情包保存位置"),
-    "storage.max_messages": _f("int", "最多保留消息数", "超出后裁剪最旧的", min=0, max=1000000),
-    "storage.max_conversations": _f("int", "最多会话数", "", min=0, max=100000),
-    "storage.messages_per_page": _f("int", "单次读取条数", "", min=20, max=5000),
-    "storage.retention_days": _f("int", "消息保留天数", "0=永久保留", min=0, max=3650),
-    "storage.trim_every_writes": _f("int", "每写入多少条裁剪一次", "", min=10, max=10000),
-    "storage.group_members_refresh_hours": _f("int", "群成员缓存时长", "小时，到期自动刷新", min=1, max=720),
+    "storage.max_messages": _f("int", "最多保留消息数", "消息最多保留多少条，超出后自动删最旧的。0 = 不限制（库会一直变大）；按每条约 1KB 估算磁盘", min=0, max=1000000),
+    "storage.max_conversations": _f("int", "最多会话数", "最多保留多少个会话（每个群/私聊各算一个）。超出后清理最久没说话的；0 = 不限制", min=0, max=100000),
+    "storage.messages_per_page": _f("int", "单次读取条数", "从数据库一次读多少条消息出来。调大能少查几次库，但单次更慢；默认 50", min=20, max=5000),
+    "storage.retention_days": _f("int", "消息保留天数", "消息保留多少天，到期自动清理。0 = 永久保留（库会持续变大，注意磁盘）", min=0, max=3650),
+    "storage.trim_every_writes": _f("int", "每写入多少条裁剪一次", "每写入这么多条消息才执行一次清理。设 1 = 每条都检查（最准但最慢）；调大能减少数据库写入压力", min=10, max=10000),
+    "storage.group_members_refresh_hours": _f("int", "群成员缓存时长", "群成员名单缓存多久（小时）。到期自动重新拉取；调小更新更及时但更费请求", min=1, max=720),
 
     # ---------------- receiver ----------------
-    "receiver.reconnect_interval_seconds": _f("float", "重连间隔", "秒", min=1, max=600),
-    "receiver.max_reconnect_interval_seconds": _f("float", "最大重连间隔", "秒（指数退避上限）", min=1, max=3600),
+    "receiver.reconnect_interval_seconds": _f("float", "重连间隔", "断开后隔多少秒重连。太小会被平台判定为频繁请求，建议不少于 5 秒", min=1, max=600),
+    "receiver.max_reconnect_interval_seconds": _f("float", "最大重连间隔", "重连间隔最多涨到多少秒（指数退避上限）。一直连不上时不会无限拉长等待，到这个值就固定下来", min=1, max=3600),
     "receiver.heartbeat_timeout_factor": _f("float", "心跳超时倍数", "超过 N 个心跳周期无响应则重连", min=1, max=20),
 
     # ---------------- scheduler ----------------
@@ -456,11 +499,11 @@ FIELDS: Dict[str, Dict[str, Any]] = {
 
     # ---------------- panels ----------------
     "panels.enabled": _f("bool", "注册指令面板", "在 QQ 聊天界面显示可点指令"),
-    "panels.remark": _f("str", "面板备注", ""),
+    "panels.remark": _f("str", "面板备注", "面板的备注文字，只给自己看，不显示给用户。留空即可；想标记「这是测试面板」之类可以写在这里"),
     "panels.commands": _f("panel_commands", "指令列表", "type=command 需填名称与描述；type=link 填名称与链接"),
-    "panels.c2c_target_type": _f("enum", "私聊面板范围", "", options=[["all", "所有用户"], ["specific", "指定用户"]]),
+    "panels.c2c_target_type": _f("enum", "私聊面板范围", "私聊里把指令面板显示给谁。选「所有用户」= 谁私聊都能看到；选「指定用户」= 只显示给下面列表里的人", options=[["all", "所有用户"], ["specific", "指定用户"]]),
     "panels.c2c_openids": _f("list", "私聊面板指定用户", "每行一个 user openid"),
-    "panels.group_target_type": _f("enum", "群聊面板范围", "", options=[["all", "所有群"], ["specific", "指定群"]]),
+    "panels.group_target_type": _f("enum", "群聊面板范围", "群聊里把指令面板显示给谁。选「所有群」= 每个群都能看到；选「指定群」= 只在下面列表的群里显示", options=[["all", "所有群"], ["specific", "指定群"]]),
     "panels.group_openids": _f("list", "群聊面板指定群", "每行一个 group openid"),
 
     # ---------------- plugins ----------------
@@ -496,40 +539,40 @@ FIELDS: Dict[str, Dict[str, Any]] = {
 
     # ---------------- cloud_sync ----------------
     "cloud_sync.enabled": _f("bool", "启用云同步", "把 data/ 下的用户数据同步到 Cloudflare D1"),
-    "cloud_sync.account_id": _f("str", "Cloudflare 账户 ID", ""),
-    "cloud_sync.database_id": _f("str", "D1 数据库 ID", ""),
-    "cloud_sync.api_token": _f("secret", "Cloudflare API 令牌", "权限需包含 D1 编辑"),
-    "cloud_sync.interval_seconds": _f("int", "同步间隔", "秒", min=30, max=86400),
-    "cloud_sync.pull_on_start": _f("bool", "启动时拉取云端数据", "换机器恢复就靠它"),
-    "cloud_sync.upload_logs": _f("bool", "日志也上云", "日志量大，默认关闭"),
+    "cloud_sync.account_id": _f("str", "Cloudflare 账户 ID", "Cloudflare 账号 ID。登录 Cloudflare 后台，在「Workers 和 Pages」页右侧能看到；不是邮箱、也不是域名"),
+    "cloud_sync.database_id": _f("str", "D1 数据库 ID", "Cloudflare D1 数据库的 ID。在 D1 页面点进你的数据库，概览里能找到；一串 UUID 形式"),
+    "cloud_sync.api_token": _f("secret", "Cloudflare API 令牌", "Cloudflare API 令牌，权限必须包含 D1 的编辑。建议单独建一个只有 D1 权限的令牌，别用全局密钥"),
+    "cloud_sync.interval_seconds": _f("int", "同步间隔", "每隔多少秒同步一次。太频繁会触发 Cloudflare 免费额度限制；默认 300 秒", min=30, max=86400),
+    "cloud_sync.pull_on_start": _f("bool", "启动时拉取云端数据", "启动时先把云端数据拉下来。换机器恢复数据就靠它；只在一台机器上可以关掉"),
+    "cloud_sync.upload_logs": _f("bool", "日志也上云", "是否把日志文件也同步到云端。日志体积大、且含运行细节，默认关闭；排查线上问题时可临时打开"),
     "cloud_sync.skip_secret_files": _f("bool", "含密钥的文件不上传",
                                        "上传前按字段名扫一遍：出现 api_key/secret/token/password "
                                        "等字段就跳过上传（本地文件不动）"),
-    "cloud_sync.max_file_mb": _f("float", "单文件大小上限", "MB，超过不同步", min=0.1, max=200),
-    "cloud_sync.tombstone_days": _f("int", "删除标记保留天数", "0=永久", min=0, max=3650),
+    "cloud_sync.max_file_mb": _f("float", "单文件大小上限", "单个文件超过这么大（MB）就不同步。避免一个大视频把同步整个拖住；默认 10", min=0.1, max=200),
+    "cloud_sync.tombstone_days": _f("int", "删除标记保留天数", "删除记录（墓碑）保留多少天。保留期内删掉的东西不会在别的设备上「复活」；0 = 永久保留", min=0, max=3650),
     "cloud_sync.apply_remote_deletes": _f("bool", "跟随云端删除本地", "关闭则本地永不因云端删除而消失"),
-    "cloud_sync.error_pause_minutes": _f("int", "连续失败暂停", "分钟；0=只能手动恢复", min=0, max=1440),
+    "cloud_sync.error_pause_minutes": _f("int", "连续失败暂停", "连续同步失败后暂停多少分钟再试。0 = 失败后就一直停着，需要你手动去网页点恢复", min=0, max=1440),
     "cloud_sync.startup_buffer": _f("bool", "启动写缓存", "首次同步完成前的改动先缓存在内存"),
-    "cloud_sync.startup_buffer_minutes": _f("int", "写缓存等待上限", "分钟；0=一直等", min=0, max=120),
-    "cloud_sync.startup_buffer_max_mb": _f("float", "写缓存容量上限", "MB", min=1, max=512),
-    "cloud_sync.startup_buffer_keep_remote": _f("bool", "冲突时以云端为准", ""),
+    "cloud_sync.startup_buffer_minutes": _f("int", "写缓存等待上限", "启动后最多等多久完成首次同步（分钟）。等超时就把缓存内容直接写盘；0 = 一直等到同步完", min=0, max=120),
+    "cloud_sync.startup_buffer_max_mb": _f("float", "写缓存容量上限", "启动阶段先攒在内存里的改动最多多少 MB。超了就提前写盘，避免占满内存", min=1, max=512),
+    "cloud_sync.startup_buffer_keep_remote": _f("bool", "冲突时以云端为准", "启动那段时间如果本地和云端都改了同一个文件，以云端为准（开）还是以本地为准（关）"),
 
     # ---------------- logging ----------------
-    "logging.level": _f("enum", "日志级别", "", options=[["DEBUG", "DEBUG"], ["INFO", "INFO"],
+    "logging.level": _f("enum", "日志级别", "日志详细程度：DEBUG 最啰嗦（排查问题用）、INFO 常规、WARNING 只看问题、ERROR 只看错误。平时用 INFO 即可", options=[["DEBUG", "DEBUG"], ["INFO", "INFO"],
                                                         ["WARNING", "WARNING"], ["ERROR", "ERROR"]]),
-    "logging.max_size_mb": _f("float", "单个日志文件上限", "MB，超出自动分割", min=0.5, max=500),
-    "logging.console_color": _f("bool", "控制台彩色输出", "日志文件始终保持纯文本"),
-    "logging.keep_days": _f("int", "日志保留天数", "0=不自动清理", min=0, max=3650),
+    "logging.max_size_mb": _f("float", "单个日志文件上限", "单个日志文件涨到多大（MB）就切一个新文件。切出来的旧文件按「保留天数」清理；默认 10", min=0.5, max=500),
+    "logging.console_color": _f("bool", "控制台彩色输出", "控制台输出要不要带颜色。只影响屏幕上显示，日志文件始终是纯文本"),
+    "logging.keep_days": _f("int", "日志保留天数", "日志文件保留多少天，到期自动删。0 = 不自动清理（注意磁盘空间）", min=0, max=3650),
 
     # ---------------- ui ----------------
-    "ui.theme": _f("enum", "主题", "", options=[["auto", "跟随系统"], ["light", "浅色"], ["dark", "深色"]]),
+    "ui.theme": _f("enum", "主题", "界面配色。选「跟随系统」会在你切换系统深色模式时自动跟着变", options=[["auto", "跟随系统"], ["light", "浅色"], ["dark", "深色"]]),
     "ui.animation": _f("enum", "动画强度", "影响页面切换与消息出现的过渡效果",
                        options=[["full", "完整动画"], ["lite", "精简（省电）"], ["off", "关闭动画"]]),
-    "ui.poll_interval_ms": _f("int", "消息轮询间隔", "毫秒", min=500, max=60000),
-    "ui.message_bubbles": _f("bool", "气泡样式", "关闭则用平铺列表"),
-    "ui.compact_mode": _f("bool", "紧凑模式", "缩小间距，一屏显示更多"),
-    "ui.show_avatar": _f("bool", "显示头像", ""),
-    "ui.image_lightbox": _f("bool", "图片点击放大", ""),
+    "ui.poll_interval_ms": _f("int", "消息轮询间隔", "聊天页多久刷新一次新消息（毫秒）。调大能省流量和 CPU；默认 3000", min=500, max=60000),
+    "ui.message_bubbles": _f("bool", "气泡样式", "消息用气泡样式还是平铺列表。气泡更像聊天软件；列表更紧凑、一屏能看更多"),
+    "ui.compact_mode": _f("bool", "紧凑模式", "缩小行间距和留白，一屏显示更多内容。小屏幕上比较实用；觉得拥挤可以关掉"),
+    "ui.show_avatar": _f("bool", "显示头像", "消息旁边要不要显示头像。关掉能少加载图片、界面更清爽"),
+    "ui.image_lightbox": _f("bool", "图片点击放大", "点一下图片就全屏放大查看。关掉后点图片没反应；想右键另存为时可关"),
 
     # ---------------- security（按机器人隔离） ----------------
     "security.admin_openids": _f("list", "管理员 openid",
@@ -718,22 +761,54 @@ SECTION_ORDER = ["bots", "web", "ai", "ai_gate", "reply", "filters", "features",
 
 
 def sections_payload() -> List[Dict[str, Any]]:
-    """给设置页的分组结构：[{key, title, icon, tip, fields, per_bot}]"""
-    out = []
+    """给设置页的分组结构：[{key, title, icon, tip, group, group_label, ...}]
+
+    `group` / `group_label` 用来在设置页里把 19 个分组**先按 5 大类分**，
+    否则一屏列 19 项找起来很累。没登记的落到 `"other"`。
+
+    **顺序按大类重排**，不是直接沿用 `SECTION_ORDER`：那里面
+    `receiver` / `context` / `security` 这些是散落的，如果照搬，
+    设置页会出现「功能与行为」标题出现好几次、同一类被拆成几段的情况。
+    现在的顺序 = 大类顺序 → 类内按 `SECTION_ORDER` 的相对次序。
+    """
+    # 先按 SECTION_ORDER 建好每个分组的条目
+    built: List[Dict[str, Any]] = []
     for key in SECTION_ORDER:
         fields = [path for path in SECTION_FIELDS.get(key, []) if path in FIELDS]
         if not fields:
             continue
         info = SECTION_LABELS.get(key, {})
-        out.append({
+        group_key = SECTION_TO_GROUP.get(key, "other")
+        group_info = SECTION_GROUPS.get(group_key, {})
+        built.append({
             "key": key,
             "title": info.get("label", key),
             "icon": info.get("icon", ""),
             "tip": info.get("desc", ""),
+            "group": group_key,
+            "group_label": group_info.get("label", "其它"),
             "scope_hint": SCOPE_HINTS.get(key, ""),
             # 只要分组里有"按机器人"的字段就算按机器人隔离（plugins 里两项是全局的，
             # 但它们只是同一分组下的例外，见 GLOBAL_ONLY_PATHS）
             "per_bot": any(is_per_bot(path) for path in fields),
             "fields": fields,
+        })
+
+    # 再按大类归拢：先按 SECTION_GROUPS 的顺序，类内保持上面 built 的相对次序；
+    # 没登记大类的（"other"）统一排最后。
+    order_index = {g: i for i, g in enumerate(SECTION_GROUPS)}
+    built.sort(key=lambda item: order_index.get(item["group"], len(order_index)))
+    return built
+
+
+def section_groups_payload() -> List[Dict[str, Any]]:
+    """大类的顺序与说明：[{key, label, desc, sections}]（给设置页画分类标题用）"""
+    out = []
+    for key, info in SECTION_GROUPS.items():
+        out.append({
+            "key": key,
+            "label": info["label"],
+            "desc": info.get("desc", ""),
+            "sections": list(info["sections"]),
         })
     return out

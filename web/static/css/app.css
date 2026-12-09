@@ -911,6 +911,23 @@ body[data-compact="1"] .page { padding: 12px 14px 18px; }
 
 .settings-nav-list { display: flex; flex-direction: column; gap: 2px; }
 
+/* 大分类小标题（「先做这些」「机器人的说话方式」…）
+   19 个分组平铺太长，分 5 类之后一眼能找到。 */
+.settings-nav-group {
+  margin: 12px 0 4px;
+  padding: 0 9px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  color: var(--muted);
+  text-transform: none;
+  user-select: none;
+}
+/* 第一个大标题不要顶部留白（否则导航顶部空一截） */
+.settings-nav-group:first-child { margin-top: 2px; }
+/* 紧跟在小标题后面的按钮再收紧一点间距 */
+.settings-nav-group + .settings-nav-item { margin-top: 0; }
+
 .settings-nav-item {
   display: flex;
   align-items: center;

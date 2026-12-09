@@ -279,6 +279,8 @@
       html.push('<div class="card cfg-section" data-section="' + U.esc(section.key) + '"' +
         ' data-title="' + U.esc(section.title) + '"' +
         ' data-icon="' + U.esc(section.icon || '•') + '"' +
+        ' data-group="' + U.esc(section.group || '') + '"' +
+        ' data-group-label="' + U.esc(section.group_label || '') + '"' +
         ' data-perbot="' + (perBot ? '1' : '0') + '">' +
         '<h3>' + U.esc(section.icon || '') + ' ' + U.esc(section.title) + ' ' + scopeBadge +
         '</h3>' +
@@ -324,9 +326,19 @@
         (keyword ? '没有匹配的配置项' : '暂无可配置项') + '</div>';
       return;
     }
+    /* **按大类分组显示**：19 个分组平铺太长，分 5 类之后一眼能找到。
+       分类信息来自后端 `section.group` / `section.group_label`，
+       分组顺序就是卡片在页面里的顺序（后端已按 SECTION_ORDER 排好）。 */
     var html = [];
+    var currentGroup = null;
     for (var i = 0; i < cards.length; i++) {
       var card = cards[i];
+      var groupLabel = card.getAttribute('data-group-label') || '';
+      // 进入新的一大类 → 插一条小标题
+      if (groupLabel && groupLabel !== currentGroup) {
+        currentGroup = groupLabel;
+        html.push('<div class="settings-nav-group">' + U.esc(groupLabel) + '</div>');
+      }
       var key = card.getAttribute('data-section') || '';
       var title = card.getAttribute('data-title') || key;
       var icon = card.getAttribute('data-icon') || '•';
