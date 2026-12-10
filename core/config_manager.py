@@ -577,11 +577,36 @@ class ConfigManager:
         merged["active_bot_id"] = bot_id
         return Config(merged, self._file_data, self.config_path)
 
-    def copy_bot_settings_to_all(self, from_bot: str) -> Dict[str, Any]:
-        """把某个机器人的 per-bot 设置复制给所有其它机器人（一键配置）。"""
+    def copy_bot_settings_to_all(self, from_bot: str,
+                                 only_paths: Optional[List[str]] = None) -> Dict[str, Any]:
+        """把某个机器人的 per-bot 设置复制给所有其它机器人（一键配置）。
+
+        `only_paths` 给定时**只复制这些配置路径**（分组按钮用的就是它 ——
+        「应用到所有机器人」只作用于当前这一类的设置，不碰其它分组）。
+        不给时复制该机器人的**全部**自定义设置（页面顶部的「全部应用」）。
+
+        **按路径覆盖而不是整个替换 `overrides`**：分组复制时如果直接
+        `item["overrides"] = overrides`，会把目标机器人**其它分组**的设置也一起清掉。
+        """
         overrides = self.bot_overrides(from_bot)
         if not overrides:
-            return {"copied": 0, "message": "当前机器人没有可复制的自定义设置"}
+            # 分组复制时说「这一类」更准确 —— 否则用户会以为点了没用
+            what = "这一类设置" if only_paths is not None else "可复制的自定义设置"
+            return {"copied": 0, "fields": 0,
+                    "message": f"当前机器人没有{what}（都还是默认值）"}
+
+        if only_paths is None:
+            payload = copy.deepcopy(overrides)
+        else:
+            wanted = set(only_paths)
+            payload = {path: copy.deepcopy(value)
+                       for path, value in overrides.items()
+                       if path in wanted}
+            if not payload:
+                return {"copied": 0,
+                        "message": "当前机器人在这一类里没有自定义设置（都还是默认值）"}
+
+        scope = "这一类设置" if only_paths is not None else "设置"
         count = 0
         with self._lock:
             # 两个副本都要写，但只统计一次（机器人数量）
@@ -589,12 +614,20 @@ class ConfigManager:
                 for item in (target.get("bots") or []):
                     if not isinstance(item, dict) or str(item.get("id")) == str(from_bot):
                         continue
-                    item["overrides"] = copy.deepcopy(overrides)
+                    if only_paths is None:
+                        item["overrides"] = copy.deepcopy(payload)
+                    else:
+                        existing = item.get("overrides")
+                        if not isinstance(existing, dict):
+                            existing = {}
+                        existing.update(copy.deepcopy(payload))
+                        item["overrides"] = existing
                     if index == 0:
                         count += 1
             self.save()
-        return {"copied": count,
-                "message": f"已把当前机器人的设置复制到其它 {count} 个机器人"}
+        return {"copied": count, "fields": len(payload),
+                "message": f"已把当前机器人的{scope}（{len(payload)} 项）"
+                           f"复制到其它 {count} 个机器人"}
 
     def clear_bot_overrides(self, bot_id: str) -> bool:
         """清空某个机器人的覆盖，让它回到全局默认。"""

@@ -209,7 +209,8 @@
       ' <span class="badge">可在左侧导航栏顶部切换</span></h3>' +
       '<div class="field-tip">带 <b>「作用于：…」</b> 标记的分组只影响当前机器人；' +
       '带 <b>「全局」</b> 标记的分组对所有机器人共用。' +
-      '每个分组右上角的「📋 应用到所有机器人」可把该机器人的设置一键复制给其它机器人。</div>' +
+      '<br>分组右上角的 <b>「把「…」应用到所有机器人」</b> 只复制<b>那一个分组</b>；' +
+      '想一次复制<b>全部</b>设置，用页面右上角的 <b>「全部应用到所有机器人」</b>。</div>' +
       '</div>');
     // 顶部提示"程序实际在用的地址"：改了端口没重启时最容易在这里看明白
     var runtimeWeb = spec.runtime_web;
@@ -274,7 +275,9 @@
         : '<span class="badge" title="所有机器人共用">全局</span>';
       var actions = perBot
         ? '<button class="btn tiny" data-copyall="' + U.esc(section.key) +
-          '" title="把当前机器人在这个分组里的设置复制给其它所有机器人">📋 应用到所有机器人</button>'
+          '" title="只把当前机器人**这一类**的设置（' + U.esc(section.title) +
+          '）复制给其它所有机器人；其它分组不受影响">' +
+          '📋 把「' + U.esc(section.title) + '」应用到所有机器人</button>'
         : '';
       html.push('<div class="card cfg-section" data-section="' + U.esc(section.key) + '"' +
         ' data-title="' + U.esc(section.title) + '"' +
@@ -425,7 +428,8 @@
     form.addEventListener('click', function (event) {
       var target = event.target;
       if (target.matches('[data-copyall]')) {
-        applyToAllBots();
+        // 分组右上角：**只复制这一个分组**
+        applyToAllBots(target.getAttribute('data-copyall'));
         return;
       }
       if (target.matches('[data-addrow]')) {
@@ -589,18 +593,45 @@
     return commands;
   }
 
-  /* ============================ 一键应用到所有机器人 ============================ */
-  function applyToAllBots() {
+  /* ============================ 应用到所有机器人 ============================
+     **两种范围，别混**：
+       · applyToAllBots(sectionKey)  只复制这一个分组（分组右上角的按钮）
+       · applyToAllBots()           复制这个机器人的**全部**设置（页面顶部按钮）
+     以前只有后者，分组按钮却在调它 —— 点一下"应用到所有机器人"就把**所有分组**
+     都覆盖掉了，很容易把别的机器人的配置一起改掉。
+
+     `isAll` 还控制「先保存再复制」：分组复制只保留**这一组**的当前输入值，
+     免得把表单里其它分组没保存的改动也捎带写进去。 */
+  function applyToAllBots(sectionKey) {
     var botId = (Settings.spec && Settings.spec.active_bot) || U.ActiveBot.id || '';
+    var isAll = !sectionKey;
+    var sectionTitle = '';
+    if (!isAll) {
+      var secs = (Settings.spec && Settings.spec.sections) || [];
+      for (var i = 0; i < secs.length; i++) {
+        if (secs[i].key === sectionKey) { sectionTitle = secs[i].title || sectionKey; break; }
+      }
+      if (!sectionTitle) sectionTitle = sectionKey;
+    }
+
+    var html = isAll
+      ? '把 <b>' + U.esc(botId) + '</b> 的**全部**设置（AI 人设、回复、过滤、功能开关、' +
+        '发送、定时任务、指令面板、权限与告警…）复制给**其它所有机器人**，' +
+        '覆盖它们各自的这些设置。<br>' +
+        '<span class="tiny">全局设置（网页后台、存储、日志、云同步等）本来就不分机器人，不受影响。<br>' +
+        '只想同步某一类？用那个分组右上角的「把「…」应用到所有机器人」。</span>'
+      : '只把 <b>' + U.esc(botId) + '</b> 在「<b>' + U.esc(sectionTitle) + '</b>」' +
+        '这一类的设置复制给其它所有机器人；**其它分组不受影响**。<br>' +
+        '<span class="tiny">要一次复制全部设置，用页面顶部的「全部应用到所有机器人」。</span>';
+
     U.confirm({
-      title: '应用到所有机器人',
-      html: '把 <b>' + U.esc(botId) + '</b> 的设置（AI 人设、回复、过滤、功能开关、发送、' +
-        '定时任务、指令面板）复制给**其它所有机器人**，覆盖它们各自的这些设置。<br>' +
-        '<span class="tiny">全局设置（网页后台、存储、日志、云同步等）本来就不分机器人，不受影响。</span>',
+      title: isAll ? '全部应用到所有机器人' : '把「' + sectionTitle + '」应用到所有机器人',
+      html: html,
       okText: '确认复制'
     }).then(function (ok) {
       if (!ok) return;
-      // 先把当前表单存一遍，确保复制的是最新值
+      // 先把当前表单存一遍，确保复制的是最新值。
+      // 分组复制时只交这一组的字段，不把其它分组未保存的改动一起写进去。
       var payload;
       try {
         payload = collect();
@@ -608,8 +639,13 @@
         U.toast('有配置项填写有误：' + error.message, 'err', 7000);
         return;
       }
-      U.postJSON('/api/admin/config', { config: payload, bot_id: botId }).then(function () {
-        return U.postJSON('/api/admin/config/copy_to_all', { bot_id: botId });
+      if (!isAll) payload = pickSectionPayload(payload, sectionKey);
+
+      var body = { config: payload, bot_id: botId };
+      U.postJSON('/api/admin/config', body).then(function () {
+        var req = { bot_id: botId };
+        if (!isAll) req.section = sectionKey;
+        return U.postJSON('/api/admin/config/copy_to_all', req);
       }).then(function (data) {
         U.toast(data.message || '已应用到所有机器人', 'ok', 6000);
         load();
@@ -617,6 +653,16 @@
         U.toast('复制失败：' + error.message, 'err', 7000);
       });
     });
+  }
+
+  /* 从完整配置里只挑出某个分组的字段（保留原有的层级结构）。
+     `config` 是 `{section: {...}}` 形状，分组 key 就是顶层键。 */
+  function pickSectionPayload(config, sectionKey) {
+    var out = {};
+    if (config && Object.prototype.hasOwnProperty.call(config, sectionKey)) {
+      out[sectionKey] = config[sectionKey];
+    }
+    return out;
   }
 
   /* ============================ 加载 / 保存 ============================ */
@@ -681,6 +727,11 @@
   function init() {
     U.el('settingsSave').addEventListener('click', save);
     U.el('settingsReload').addEventListener('click', function () { load(); });
+    // 顶部按钮：**全部**设置复制给其它机器人（分组按钮只复制那一类）
+    var applyAll = U.el('settingsApplyAll');
+    if (applyAll) {
+      applyAll.addEventListener('click', function () { applyToAllBots(); });
+    }
     U.el('settingsSearch').addEventListener('input', U.debounce(function () { render(); }, 200));
     // 滚动右侧内容时，左侧导航跟随高亮当前所在分组。
     // 滚动容器是 `.page` 自己（CSS 里 .page{overflow-y:auto}），不是 app-main。

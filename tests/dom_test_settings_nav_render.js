@@ -245,6 +245,25 @@ function main() {
         groupHeads.length === expectGroups.size,
         groupHeads.length + ' vs ' + expectGroups.size);
 
+  console.log('\n[4c] 分组按钮写明「只复制这一类」');
+  const htmlAll = el('settingsForm').innerHTML;
+  const copyBtns = [];
+  const cbRe = /data-copyall="([^"]*)"[^>]*>([^<]*)</g;
+  let cb;
+  while ((cb = cbRe.exec(htmlAll)) !== null) copyBtns.push({ key: cb[1], text: cb[2] });
+  check('每个按机器人隔离的分组都有按钮', copyBtns.length > 0, String(copyBtns.length));
+  check('按钮文案里写明了分类名',
+        copyBtns.every((b) => b.text.indexOf('把「') >= 0),
+        copyBtns.map((b) => b.text).join(' | '));
+  check('按钮文案不是笼统的「应用到所有机器人」',
+        copyBtns.every((b) => b.text.trim() !== '📋 应用到所有机器人'),
+        copyBtns[0] && copyBtns[0].text);
+  // 全局分组（web / storage）不该有按钮
+  const globalKeys = cards.filter((c) => c.perBot === false).map((c) => c.key);
+  check('全局分组没有这个按钮',
+        copyBtns.every((b) => globalKeys.indexOf(b.key) < 0),
+        globalKeys.slice(0, 5).join(','));
+
   console.log('\n[5] 搜索过滤后导航同步收缩');
   el('settingsSearch').value = 'token';
   Settings.render();

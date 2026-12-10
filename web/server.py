@@ -2244,7 +2244,14 @@ def create_app(config_manager, logger_obj: logging.Logger = None) -> Flask:
 
     @app.route("/api/admin/config/copy_to_all", methods=["POST"])
     def admin_config_copy_to_all():
-        """把当前机器人的设置一键复制到所有其它机器人。"""
+        """把当前机器人的设置复制到所有其它机器人。
+
+        **两种范围**（由前端决定，误用会覆盖别人的配置，所以必须显式区分）：
+          · 带 `section`：只复制**这一个分组**里属于该机器人的字段
+            （分组右上角的「应用到所有机器人」就是它，不碰其它分组）；
+          · 不带 `section`：复制该机器人的**全部**自定义设置
+            （页面顶部的「全部应用」）。
+        """
         blocked = check_token()
         if blocked:
             return blocked
@@ -2252,14 +2259,27 @@ def create_app(config_manager, logger_obj: logging.Logger = None) -> Flask:
         bot_id = str(body.get("bot_id") or config_manager.active_bot_id()).strip()
         if not bot_id:
             return jsonify({"success": False, "message": "没有可用的机器人"}), 400
-        result = config_manager.copy_bot_settings_to_all(bot_id)
+
+        section = str(body.get("section") or "").strip()
+        only_paths = None
+        if section:
+            # 只取这个分组里**按机器人隔离**的字段：全局字段本来就不分机器人，
+            # 复制过去没有任何意义（而且会把目标机器人的全局值也写上）
+            from core import config_schema as schema
+            if section not in schema.SECTION_FIELDS:
+                return jsonify({"success": False,
+                                "message": f"没有这个配置分组：{section}"}), 400
+            only_paths = [path for path in schema.SECTION_FIELDS[section]
+                          if schema.is_per_bot(path)]
+
+        result = config_manager.copy_bot_settings_to_all(bot_id, only_paths=only_paths)
         rt = runtime()
         if rt is not None and result.get("copied"):
             try:
                 rt.on_config_changed(source="一键应用到所有机器人")
             except Exception as exc:
                 logger.warning("复制后热更新失败：%s", exc)
-        return jsonify({"success": True, **result})
+        return jsonify({"success": True, "section": section, **result})
 
     @app.route("/api/admin/config/reset_bot", methods=["POST"])
     def admin_config_reset_bot():
