@@ -61,6 +61,10 @@ class QQGateway:
         self.session_id: Optional[str] = None
         self.last_seq = 0
         self._should_resume = False
+        # 服务端发了 op 7（RECONNECT）：这一次断开是「计划内的」，重连前不该等退避
+        self._server_requested_reconnect = False
+        # READY 后置位：主循环据此把退避基数复位（见 _run_loop）
+        self._backoff_reset_pending = False
         self._running = False
         self._thread: Optional[threading.Thread] = None
         self._heartbeat_thread: Optional[threading.Thread] = None
@@ -128,6 +132,7 @@ class QQGateway:
         self.session_id = None
         self.last_seq = 0
         self._should_resume = False
+        self._server_requested_reconnect = False
         try:
             if self.ws:
                 self.ws.close()
@@ -173,11 +178,28 @@ class QQGateway:
             if not self._running:
                 break
 
-            if self.session_id:
-                self._should_resume = True
-            self.log.info("[%s] %s 秒后重连…", self.bot_id, backoff)
-            time.sleep(backoff)
-            backoff = min(backoff * 1.5, self.max_reconnect_interval)
+            # 这一轮连接期间收到过 READY → 说明连上过，退避应归零。
+            # 不归零的后果：连续断几次把 backoff 涨到 30 秒后，即使后来稳定
+            # 连上了，下次断线仍然要等 30 秒（backoff 是这里的局部变量，
+            # 除了 stop/restart 没有别的复位点）—— 这就是"老是等 30 秒"的来源之一。
+            if self._backoff_reset_pending:
+                self._backoff_reset_pending = False
+                backoff = self.reconnect_interval
+
+            # **服务端主动要求重连（op 7）时立刻重连，不等退避**。
+            # 平台发 RECONNECT 的语义是「你现在就换条线路重连」：
+            # 让客户端干等 5~30 秒只会把断线窗口拉长，期间的消息可能丢。
+            # 退避只留给「真的连不上/异常断开」这种失败，别让计划内的重连也陪着等。
+            if self._server_requested_reconnect:
+                self._server_requested_reconnect = False
+                backoff = self.reconnect_interval
+                self.log.info("[%s] 服务端要求重连，立即重连（不等待）", self.bot_id)
+            else:
+                if self.session_id:
+                    self._should_resume = True
+                self.log.info("[%s] %s 秒后重连…", self.bot_id, backoff)
+                time.sleep(backoff)
+                backoff = min(backoff * 1.5, self.max_reconnect_interval)
 
     # ------------------------------------------------------------------ 回调
     def _on_open(self, ws):
@@ -233,6 +255,8 @@ class QQGateway:
         if op == 7:                        # 服务端要求重连
             self.log.warning("[%s] 收到 RECONNECT，将重连并尝试恢复会话", self.bot_id)
             self._should_resume = bool(self.session_id)
+            # 标记「这次断开是服务端主动要求的」：主循环看到后会立刻重连，不等退避
+            self._server_requested_reconnect = True
             try:
                 if ws:
                     ws.close()
@@ -253,6 +277,9 @@ class QQGateway:
                 self.session_id = None
                 self.last_seq = 0
                 self._should_resume = False
+                # 平台说「这个会话不能再用」，让客户端重新 identify。
+                # 这也是**服务端主动要求**的重连，不该等退避。
+                self._server_requested_reconnect = True
                 try:
                     if ws:
                         ws.close()
@@ -322,6 +349,11 @@ class QQGateway:
             self._invalid_session_count = 0
             self.ready_at = time.time()
             self._fell_back = False
+            # 连接真的成功过 → 告诉主循环把退避基数复位。
+            # 不这么做的话：连续断几次把 backoff 顶到 30 秒后，**即使后来
+            # 稳定连上了**，下次断线仍然要等 30 秒（backoff 是 _run_loop 的
+            # 局部变量，除了 stop/restart 没有别的复位点）。
+            self._backoff_reset_pending = True
             self.log.info("[%s] READY，session_id=%s", self.bot_id, self.session_id)
             self._set_status(True, "")
             return
