@@ -11,14 +11,47 @@
     document.body.setAttribute('data-theme', ui.theme || 'auto');
     document.body.setAttribute('data-anim', ui.animation || 'full');
     document.body.setAttribute('data-compact', ui.compact ? '1' : '0');
+    // 用了服务端配置当准，本地缓存跟着写一份，避免旧缓存和配置打架
+    try { localStorage.setItem('qbm-theme', ui.theme || 'auto'); } catch (e) { /* 忽略 */ }
   }
+
+  /* 顶栏主题按钮改的是配置项 `ui.theme`（全局）。把它同步到设置页的
+     「主题」下拉框与已缓存的配置里 —— 否则用户切了主题以后一点保存设置，
+     表单里那个旧值又把主题改回去了。 */
+  function syncThemeToSettingsUi(theme) {
+    var spec = global.Settings && global.Settings.spec;
+    if (spec && spec.config && spec.config.ui) spec.config.ui.theme = theme;
+    try {
+      var select = document.querySelector('[data-field="ui.theme"] [data-enum]');
+      if (select) select.value = theme;
+    } catch (e) { /* 忽略 */ }
+  }
+
+  function applyTheme(theme) {
+    document.body.setAttribute('data-theme', theme);
+    try { localStorage.setItem('qbm-theme', theme); } catch (e) { /* 忽略隐私模式限制 */ }
+    syncThemeToSettingsUi(theme);
+  }
+
+  // 连点主题按钮时把保存请求排成一队，避免响应乱序把最终主题改回中间值
+  var themeSaveChain = Promise.resolve();
 
   function cycleTheme() {
     var order = ['auto', 'light', 'dark'];
     var current = document.body.getAttribute('data-theme') || 'auto';
     var next = order[(order.indexOf(current) + 1) % order.length];
-    document.body.setAttribute('data-theme', next);
-    try { localStorage.setItem('qbm-theme', next); } catch (e) { /* 忽略隐私模式限制 */ }
+    applyTheme(next);
+    // **必须写回服务端**：主题是配置项 ui.theme（全局设置）。
+    // 不写回的话，刷新后启动数据（BOOT）里还是旧主题；而且只要点一下
+    // 「保存配置」，表单里旧的主题值就会把刚切好的主题改回去。
+    if (U.postJSON) {
+      themeSaveChain = themeSaveChain.then(function () {
+        return U.postJSON('/api/admin/config', { config: { ui: { theme: next } } });
+      }).catch(function (error) {
+        U.toast('主题没能保存：' + (error && error.message ? error.message : error),
+                'err', 5000);
+      });
+    }
     U.toast('主题：' + ({ auto: '跟随系统', light: '浅色', dark: '深色' })[next], 'ok', 1800);
   }
 

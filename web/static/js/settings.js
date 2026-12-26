@@ -706,6 +706,10 @@
         document.body.setAttribute('data-anim', ui.animation || 'full');
         document.body.setAttribute('data-theme', ui.theme || 'auto');
         document.body.setAttribute('data-compact', ui.compact_mode ? '1' : '0');
+        // 主题是全局配置，和顶栏主题按钮共用同一个值：本地缓存与启动数据
+        // 一起更新，免得下次打开页面又回到旧主题。
+        try { localStorage.setItem('qbm-theme', ui.theme || 'auto'); } catch (e) { /* 忽略 */ }
+        if (U.BOOT && U.BOOT.ui) U.BOOT.ui.theme = ui.theme || 'auto';
         if (ui.poll_interval_ms && global.App) global.App.restartPolling(ui.poll_interval_ms);
       }
       // 改了端口/地址：必须让用户知道"现在还得用旧地址访问"

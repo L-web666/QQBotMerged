@@ -676,13 +676,23 @@ def section_labels() -> Dict[str, Dict[str, str]]:
 
 
 def flatten(data: Any, prefix: str = "") -> Dict[str, Any]:
-    """把嵌套配置拍平成 {"a.b.c": value}，跳过以 `_` 开头的说明键。"""
+    """把嵌套配置拍平成 {"a.b.c": value}，跳过以 `_` 开头的说明键。
+
+    **FIELDS 里登记过的路径当作叶子，不再继续往下拆。**
+    `filters.exact_match_responses` / `filters.fuzzy_match_responses` 这类
+    `dict` 类型的配置项，值本身就是 {关键词: 回复}；如果照旧递归，
+    会变成 `filters.exact_match_responses.你好` —— 不在 FIELDS 里，
+    `apply_incoming` 会把它当未知键静默丢掉，表现就是
+    「改了精确匹配回复点保存提示没有变化」。
+    """
     flat: Dict[str, Any] = {}
     for key, value in (data or {}).items():
         if str(key).startswith("_"):
             continue
         path = f"{prefix}{key}"
-        if isinstance(value, dict):
+        if path in FIELDS:
+            flat[path] = value
+        elif isinstance(value, dict):
             flat.update(flatten(value, path + "."))
         elif isinstance(value, list) and key != "bots":
             flat[path] = value

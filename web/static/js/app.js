@@ -200,7 +200,11 @@
       } else if (page === 'stats') {
         global.Admin.loadStats();
       } else if (page === 'settings') {
-        if (!global.Settings.spec) global.Settings.load();
+        // 进入设置页时按最新配置刷新（**没有未保存改动时**）：
+        // 别的页面可能改过同一份配置 —— 比如插件管理页按机器人勾选插件，写的是
+        // `plugins.enabled_names` / `plugins.disabled_names`，而设置页也显示这些项。
+        // 沿用打开过一次的旧表单，回来一保存就会把插件页的改动覆盖回旧值。
+        if (!global.Settings.spec || !global.Settings.dirty) global.Settings.load();
       } else if (page === 'plugins') {
         global.Admin.loadPlugins();
       } else if (page === 'groups') {

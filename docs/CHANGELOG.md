@@ -27,6 +27,31 @@
 
 ---
 
+- 2026-12-26：**v2.1.3 —— 修「精确匹配回复保存提示没有变化」+ 主题保存后被改回**：
+  - **问题一（dict 类型配置项保存不进去）**：设置页里改「精确匹配回复」/「模糊匹配回复」
+    后点保存会提示「没有变化」。根因在 `core/config_schema.py` 的 `flatten()`：
+    这两项是 **dict 类型**（`{"关键词": "回复"}`），`flatten` 会把它继续拆成
+    `filters.exact_match_responses.你好` —— 不在 FIELDS 里，被 `apply_incoming`
+    当未知键静默跳过，`changed` 为空 → 返回「没有变化」。
+    改成：**FIELDS 里登记过的路径当叶子，不再往下拆**。
+  - **问题二（主题切了又被保存改回去）**：顶栏「🌗 主题」按钮只改了页面属性和
+    localStorage，**没有写回配置**；设置页里「主题」下拉框仍是旧值，点保存时整份配置
+    提交，就把主题覆盖回旧值。另外页面启动时 `applyUiPrefs()` 用服务端配置覆盖了
+    localStorage，导致顶栏切换本来就保留不下来。修法：`cycleTheme()` 把
+    `ui.theme` 写回服务端（多次点击串行保存），并同步设置页缓存与下拉框；
+    `settings.js` 保存后同步 localStorage 与 `U.BOOT.ui.theme`；`applyUiPrefs`
+    用服务端配置并同步 localStorage。
+  - **顺带发现并修的同类情况（设置页缓存过期）**：设置页加载过一次后不会重新拉配置，
+    而插件管理页按机器人勾选插件写的是 `plugins.enabled_names` / `disabled_names`
+    （设置页也显示这两项）。在插件页改完再回设置页一保存，会把插件页的改动覆盖回旧值。
+    改成：进入设置页且没有未保存改动时（`!Settings.dirty`）重新加载配置。
+  - **全面排查**：对 132 个配置项逐项构造新值提交 `apply_incoming`，
+    **131 个可编辑字段（除单独处理的 `bots`）全部能检测到变化** ——
+    确认只有那两个 dict 字段有「保存没反应」的问题。
+  - **测试**：新增 `tests/unit/test_config_save_dict.py`（**18 项**）和
+    `tests/dom_test_theme.js`（**16 项**）；全套通过
+    （`test_auth.py` 的计时项偶发抖动一次 3.01 > 3，单跑 31/31 通过）。
+
 - 2026-12-16：**v2.1.2 —— 修重连要白等退避（服务端要求重连时立即重连）**：
   - **问题一**：`core/gateway.py` 的 `_run_loop` 无论怎么断开都走同一段退避：
     `ws.run_forever()` 返回后一律 `time.sleep(backoff)`。
