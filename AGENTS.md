@@ -36,7 +36,7 @@
 
 ## 当前状态
 
-- 程序版本：**v2.1.3**（唯一来源 `core/version.py` 的 `__version__`；
+- 程序版本：**v2.2.0**（唯一来源 `core/version.py` 的 `__version__`；
   网页侧栏/关于页/接口都从这里取）
 
 ### 常用命令
@@ -420,6 +420,15 @@ git grep --cached -n -E "gho_|sk-[A-Za-z0-9]{20,}"   # 密钥（exit 1 = 没有�
 > **本机路径**（`C:\Users\...`、`/home/...` 之类）、实例环境的操作过程、截图来源。
 > 只写「改了什么 + 为什么改 + 怎么验证」。
 
+- **2026-12-31** — **v2.2.0**：新增「AI 暂时连不上时暂存消息，恢复后自动补回复」。
+  `core/message_processor.py` 的 `_ai_reply()` 改为返回状态；AI 已启用但连不上
+  （`usable` 假或 `chat()` 返回空）且开启暂存时返回 `defer`，`process()` 把它放进
+  **每个机器人各自的**内存队列；工作线程空闲/处理新消息前每 10 秒重试，恢复后按
+  先进先出重放（正常回复、写上下文）。超时丢弃、超上限丢最旧。
+  新增 `ai` 分组配置：`ai.defer_when_unavailable`（默认开）、
+  `ai.defer_timeout_seconds`（默认 300 秒，0=不暂存）、`ai.defer_max_messages`（默认 100）；
+  `ai.enabled` 手动关闭时不暂存。新增统计 `ai_deferred*`。
+  新增 `tests/unit/test_ai_defer.py`（45 项）。
 - **2026-12-26** — **v2.1.3**：修设置页两个保存 bug。① **「精确匹配回复」/「模糊匹配回复」
   保存提示没有变化**：它们是 dict 类型配置项，`config_schema.flatten()` 原来会把值
   递归拆成 `filters.exact_match_responses.关键词`，不在 FIELDS 里，被 `apply_incoming`
@@ -431,14 +440,6 @@ git grep --cached -n -E "gho_|sk-[A-Za-z0-9]{20,}"   # 密钥（exit 1 = 没有�
   顺带修了**设置页缓存过期**（插件页写的 `plugins.enabled_names` 会被旧表单覆盖）：
   进入设置页且无未保存改动时重新加载。新增 `test_config_save_dict.py`（18 项，
   含 131 个可编辑字段全量扫描）/ `dom_test_theme.js`（16 项）。
-- **2026-12-16** — **v2.1.2**：修重连白等退避（服务端要求重连时立即重连）。
-  `core/gateway.py` 的 `_run_loop` 原来无论怎么断开都 `time.sleep(backoff)`：
-  平台发 **op 7（RECONNECT）**、**op 9（会话无效）** 都只是关连接，
-  然后照样干等 5~30 秒。另一个来源是 **`backoff` 连上成功也不复位**
-  （局部变量，只在启动时初始化）—— 断几次顶到 30 秒后，即使后来稳定连上，
-  下次断线仍等 30 秒。改法：op7/op9 置 `_server_requested_reconnect`
-  跳过 sleep 立刻重连；收到 READY 置 `_backoff_reset_pending` 复位退避。
-  新增 `tests/unit/test_gateway_reconnect.py`（18 项）。
 
 ---
 

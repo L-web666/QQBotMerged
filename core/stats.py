@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 STAT_KEYS = (
     "messages", "messages_group", "messages_c2c", "messages_with_file",
     "ai_calls", "ai_errors", "keyword_hits", "commands", "plugin_replies",
+    "ai_deferred", "ai_deferred_replied", "ai_deferred_expired",
     "filtered", "rate_limited", "sensitive_blocked", "sensitive_masked",
     "replies", "busy_replies", "process_errors",
     "media_saved", "media_failed", "muted_blocked",

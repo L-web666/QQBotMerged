@@ -28,6 +28,11 @@ from core.gateway import INTENT_GROUP_AND_C2C_EVENT
 
 logger = logging.getLogger(__name__)
 
+# AI 暂时不可用时，多久重试一次暂存的消息（秒）。
+# 太短会在服务故障时反复打接口（每次还可能卡满请求超时），太长又会让 AI 恢复后
+# 的回复延迟明显；10 秒是「恢复后很快能回」和「故障时不刷请求」的折中。
+AI_DEFER_RETRY_SECONDS = 10.0
+
 # 消息开头的 @提及（群里 @ 机器人时会出现，需要先剥掉再判断指令/关键词）；
 # 覆盖旧格式 `<@openid>` / `<@all>` 与官方新格式 `<qqbot-at-user id="…" />`
 # `<qqbot-at-everyone />`，避免 AI 看到原始标记
@@ -65,6 +70,13 @@ class MessageProcessor:
         self.busy_threads = 0
         self.processed = 0
         self.failed = 0
+        # AI 暂时不可用时暂存的消息（等 AI 恢复后重放）：
+        #   {bot_id: [{"args": (message, content, bot_id, ...), "queued_at": ts,
+        #              "content": "原文"}]}
+        # 放在内存里而不是写盘：这只是"等一会儿再试"，进程重启后本来就是新会话；
+        # 写盘还会把聊天内容多落一份。每个机器人有自己的重试时间表。
+        self._deferred: Dict[str, List[Dict[str, Any]]] = {}
+        self._deferred_retry_at: Dict[str, float] = {}
 
     # ================================================================== 队列
     @property
@@ -96,6 +108,9 @@ class MessageProcessor:
                 pass
         self._threads.clear()
         self._queues.clear()
+        with self._lock:
+            self._deferred.clear()
+            self._deferred_retry_at.clear()
 
     def _ensure_worker(self, bot_id: str):
         with self._lock:
@@ -144,7 +159,12 @@ class MessageProcessor:
             try:
                 message = target.get(timeout=1.0)
             except queue.Empty:
+                # 空闲时看看有没有「AI 暂时不可用」暂存下来的消息可以重放
+                self._retry_deferred(bot_id)
                 continue
+            # 有新消息时也先看看暂存队列到点没有 —— 否则一直有消息进来时
+            # 永远轮不到空闲，之前暂存的消息就迟迟等不到重试（AI 恢复后也压着）。
+            self._retry_deferred(bot_id)
             try:
                 self.process(message)
                 self.processed += 1
@@ -340,8 +360,11 @@ class MessageProcessor:
             return
 
         # ---------- 11. AI 回复 ----------
-        self._ai_reply(message, content, bot_id, target_id, is_group, context_type,
-                       context_openid, image_urls)
+        args = (message, content, bot_id, target_id, is_group, context_type,
+                context_openid, image_urls)
+        if self._ai_reply(*args) == "defer":
+            # AI 暂时连不上：先存着，等恢复后再重放（配置 ai.defer_* 控制）
+            self._defer_ai_reply(args)
 
     # ================================================================== 内置指令
     def _handle_command(self, message, content, bot_id, target_id, is_group, context_type,
@@ -466,8 +489,95 @@ class MessageProcessor:
         return decision
 
     # ================================================================== AI
+    def _should_defer_ai(self, config) -> bool:
+        """AI 暂时不可用/出错时，是否把消息暂存起来等恢复后再回。"""
+        try:
+            if not config.bool_of("ai", "defer_when_unavailable", default=True):
+                return False
+            return config.int_of("ai", "defer_timeout_seconds", default=300) > 0
+        except Exception:
+            return False
+
+    def _defer_ai_reply(self, args) -> bool:
+        """把一条暂未得到 AI 回复的消息存起来（等 AI 恢复后重放）。"""
+        message, content, bot_id = args[0], args[1], args[2]
+        config = self.runtime.bot_config(bot_id)
+        timeout = max(0, config.int_of("ai", "defer_timeout_seconds", default=300))
+        if timeout <= 0:
+            return False
+        max_items = max(1, config.int_of("ai", "defer_max_messages", default=100))
+        now = time.time()
+        with self._lock:
+            items = self._deferred.setdefault(bot_id, [])
+            # 过期的先清掉，别让它们占着位置
+            while items and now - items[0]["queued_at"] >= timeout:
+                items.pop(0)
+            # 满了就丢最旧的（新消息更新鲜；数量有上限，内存不会无限涨）
+            while len(items) >= max_items:
+                items.pop(0)
+            items.append({"args": args, "queued_at": now, "content": content or ""})
+        self.runtime.stats.record("ai_deferred")
+        self.log.info("[%s] AI 暂时不可用，已暂存消息（%d 秒内重试）：%.40s",
+                      bot_id, timeout, content or "")
+        return True
+
+    def _retry_deferred(self, bot_id: str):
+        """AI 恢复后重放暂存的消息；没恢复就按间隔再试。"""
+        now = time.time()
+        with self._lock:
+            items = self._deferred.get(bot_id)
+            if not items:
+                return
+            if now < self._deferred_retry_at.get(bot_id, 0.0):
+                return
+        while self._running:
+            with self._lock:
+                items = self._deferred.get(bot_id)
+                if not items:
+                    self._deferred_retry_at.pop(bot_id, None)
+                    return
+                item = items[0]
+            config = self.runtime.bot_config(bot_id)
+            timeout = max(0, config.int_of("ai", "defer_timeout_seconds", default=300))
+            if timeout <= 0 or now - item["queued_at"] >= timeout:
+                with self._lock:
+                    if items and items[0] is item:
+                        items.pop(0)
+                    if not items:
+                        self._deferred_retry_at.pop(bot_id, None)
+                self.runtime.stats.record("ai_deferred_expired")
+                self.log.info("[%s] 暂存的 AI 消息超过 %d 秒，已丢弃：%.40s",
+                              bot_id, timeout, item.get("content") or "")
+                continue
+            try:
+                status = self._ai_reply(*item["args"])
+            except Exception as exc:
+                self.log.warning("[%s] 重放暂存消息失败：%s", bot_id, exc)
+                status = "defer"
+            if status == "defer":
+                with self._lock:
+                    self._deferred_retry_at[bot_id] = time.time() + AI_DEFER_RETRY_SECONDS
+                return
+            with self._lock:
+                if items and items[0] is item:
+                    items.pop(0)
+                else:
+                    try:
+                        items.remove(item)
+                    except ValueError:
+                        pass
+                if not items:
+                    self._deferred_retry_at.pop(bot_id, None)
+            if status == "ok":
+                self.runtime.stats.record("ai_deferred_replied")
+
     def _ai_reply(self, message, content, bot_id, target_id, is_group, context_type,
                   context_openid, image_urls):
+        """返回状态：ok（已回复）/ defer（AI 暂时不可用，调用方可暂存）/ 其它。
+
+        返回值给 `process` 与暂存重放用：`defer` 表示这次没回、也不该发
+        「AI 不可用」提示，等 AI 恢复后再重放。
+        """
         runtime = self.runtime
         config = runtime.bot_config(bot_id)          # 这个机器人自己的 AI 设置
         ai_client = runtime.bot_ai_client(bot_id)
@@ -478,17 +588,20 @@ class MessageProcessor:
             fallback = config.str_of("ai", "no_ai_reply", default="")
             if fallback:
                 self._reply(message, fallback)
-            return
+            return "disabled"
 
         if not ai_client.usable:
-            fallback = config.str_of("ai", "no_ai_reply", default="")
             runtime.stats.record("ai_calls")
             runtime.stats.record("ai_errors")
+            if self._should_defer_ai(config):
+                # 先不回「兜底」，等 AI 恢复后再回答（不然一会儿会回两次）
+                return "defer"
+            fallback = config.str_of("ai", "no_ai_reply", default="")
             if fallback:
                 self._reply(message, fallback)
             else:
                 self.log.debug("内置 AI 不可用且未配置兜底回复，保持安静")
-            return
+            return "dropped"
 
         system_prompt = config.str_of("ai", "system_prompt", default="你是一个智能助手。")
         # AstrBot 插件的 on_llm_request 钩子：允许插件追加 system_prompt / 额外上下文
@@ -529,8 +642,10 @@ class MessageProcessor:
         if not answer:
             runtime.stats.record("ai_errors")
             self.log.warning("[%s] AI 未返回内容（%s）", bot_id, ai_client.last_error)
+            if self._should_defer_ai(config):
+                return "defer"
             self._reply(message, "⚠️ AI 服务暂时不可用，请稍后再试。")
-            return
+            return "dropped"
 
         answer = ai_client.filter_thinking(answer)
         # markdown 发送模式下保留 AI 回复里的 markdown 语法，否则会先被剥成纯文本再发 markdown
@@ -553,6 +668,7 @@ class MessageProcessor:
 
         self._reply(message, answer)
         runtime.mark_replied(f"{bot_id}:{target_id}:{message.get('openid') or ''}")
+        return "ok"
 
     # ================================================================== 发送
     def _is_admin(self, message: Dict[str, Any], bot_id: str = "") -> bool:

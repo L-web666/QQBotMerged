@@ -414,6 +414,8 @@
   var STAT_LABELS = {
     messages: '收到消息', messages_group: '群聊消息', messages_c2c: '私聊消息',
     messages_with_file: '带附件消息', ai_calls: 'AI 调用', ai_errors: 'AI 失败',
+    ai_deferred: 'AI 暂不可用·已暂存', ai_deferred_replied: 'AI 恢复·补回复',
+    ai_deferred_expired: '暂存超时丢弃',
     keyword_hits: '关键词命中', commands: '指令执行', plugin_replies: '插件回复',
     filtered: '过滤无意义', rate_limited: '限速拦截', sensitive_blocked: '敏感词拦截',
     sensitive_masked: '输出打码', replies: '已回复', busy_replies: '繁忙提示',
