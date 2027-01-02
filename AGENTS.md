@@ -36,7 +36,7 @@
 
 ## 当前状态
 
-- 程序版本：**v2.2.0**（唯一来源 `core/version.py` 的 `__version__`；
+- 程序版本：**v2.3.0**（唯一来源 `core/version.py` 的 `__version__`；
   网页侧栏/关于页/接口都从这里取）
 
 ### 常用命令
@@ -420,6 +420,16 @@ git grep --cached -n -E "gho_|sk-[A-Za-z0-9]{20,}"   # 密钥（exit 1 = 没有�
 > **本机路径**（`C:\Users\...`、`/home/...` 之类）、实例环境的操作过程、截图来源。
 > 只写「改了什么 + 为什么改 + 怎么验证」。
 
+- **2027-01-03** — **v2.3.0**：新增「应用到其它机器人」目标选择器：设置页顶部「全部应用…」
+  和各分组「把『…』应用…」点开后先弹窗勾选目标机器人（可只选一个或多个、有全选、来源不在列表里；
+  一个都没勾时 validate 拦住不关窗），只复制到勾选的机器人；分类复制仍按路径合并、不冲掉目标
+  其它分组，全部复制仍覆盖选中目标的 overrides。`copy_to_all` 接口新增 `targets`（校验数组/非空/
+  不含来源/都存在，非法整单 400），不传 `targets` 保留旧的「所有其它机器人」行为；
+  `copy_bot_settings_to_all` 返回新增 `targets`。同时修复访问令牌：切换页面保留 `?token=`；
+  带对令牌访问后写 HttpOnly+SameSite=Lax Cookie 作为之后访问的回退；普通未带令牌访问不再计入
+  猜令牌失败（只有带错令牌才计），被锁时首页返回 429 并说明原因；提示页区分没带/带错/被锁。
+  测试：`test_copy_scope.py` 20→38、`test_token_page.py` 28→41，新增
+  `test_copy_targets_api.py`（37）、`dom_test_copy_targets.js`（38）、`dom_test_token.js`（12）。
 - **2026-12-31** — **v2.2.0**：新增「AI 暂时连不上时暂存消息，恢复后自动补回复」。
   `core/message_processor.py` 的 `_ai_reply()` 改为返回状态；AI 已启用但连不上
   （`usable` 假或 `chat()` 返回空）且开启暂存时返回 `defer`，`process()` 把它放进
@@ -429,17 +439,6 @@ git grep --cached -n -E "gho_|sk-[A-Za-z0-9]{20,}"   # 密钥（exit 1 = 没有�
   `ai.defer_timeout_seconds`（默认 300 秒，0=不暂存）、`ai.defer_max_messages`（默认 100）；
   `ai.enabled` 手动关闭时不暂存。新增统计 `ai_deferred*`。
   新增 `tests/unit/test_ai_defer.py`（45 项）。
-- **2026-12-26** — **v2.1.3**：修设置页两个保存 bug。① **「精确匹配回复」/「模糊匹配回复」
-  保存提示没有变化**：它们是 dict 类型配置项，`config_schema.flatten()` 原来会把值
-  递归拆成 `filters.exact_match_responses.关键词`，不在 FIELDS 里，被 `apply_incoming`
-  静默跳过 → 改成 **FIELDS 里登记过的路径当叶子，不再往下拆**。
-  ② **顶栏切了主题，一保存又变回黑色**：顶栏主题按钮只改 DOM+localStorage、没写回配置，
-  设置页表单里旧主题在保存时把主题覆盖回去；`applyUiPrefs()` 还会用服务端值覆盖
-  localStorage。修法：`cycleTheme()` 把 `ui.theme` 写回 `/api/admin/config` 并同步设置页
-  缓存/下拉框，`settings.js` 保存后同步 localStorage 与 `U.BOOT`。
-  顺带修了**设置页缓存过期**（插件页写的 `plugins.enabled_names` 会被旧表单覆盖）：
-  进入设置页且无未保存改动时重新加载。新增 `test_config_save_dict.py`（18 项，
-  含 131 个可编辑字段全量扫描）/ `dom_test_theme.js`（16 项）。
 
 ---
 

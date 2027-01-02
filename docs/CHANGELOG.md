@@ -27,6 +27,39 @@
 
 ---
 
+- 2027-01-03：**v2.3.0 —— 新增「应用到其它机器人」目标选择器 + 访问令牌记住与误锁修复**：
+  - **目标选择器**（`web/static/js/settings.js`、`util.js`、`web/templates/index.html`）：
+    · 页面右上角「全部应用到其它机器人…」和各分组右上角「把『…』应用到其它机器人…」
+      点开后**先弹目标选择框**，不再默认改所有其它机器人；列出除来源外的机器人
+      （名称 + id，停用的标注「已停用」，重复 id 只列一次），可只勾一个或多个，带「全选」；
+      来源机器人不在可选列表里；
+    · 一个都不勾时点「确认复制」被拦住并提示「请至少勾选一个目标机器人」，弹窗不关闭；
+      `util.js` 的 `confirmDialog` 新增 `validate` 回调：返回非空字符串时不关窗，
+      原因写进 `[data-confirm-error]`；
+    · 确认后先保存当前表单（分组复制只提交该分组的字段），再带 `targets` 调
+      `/api/admin/config/copy_to_all`；分类复制带 `section`（按路径合并，**不冲掉目标
+      其它分组**），全部复制不带 `section`（**覆盖选中目标的 overrides**）；未勾选的
+      机器人完全不受影响。
+  - **后端**（`core/config_manager.py`、`web/server.py`）：
+    · `copy_bot_settings_to_all(..., targets=None)` 只处理 `targets` 里的机器人，
+      结果新增 `targets`；`targets=[]` 或只含来源机器人 → copied 0、不做修改；
+      不传 `targets` 保留旧行为「所有其它机器人」（旧调用/脚本兼容）；
+    · `/api/admin/config/copy_to_all` 校验 `targets`：必须是数组、去重后至少一个、
+      不能包含来源机器人、必须都存在于 `bots`；不合法返回 400 且整单拒绝、不改任何配置；
+      响应回显 `targets`。
+  - **访问令牌修复**（`web/server.py`、`web/static/js/app.js`、`web/static/js/util.js`）：
+    · 切换页面改地址时保留 `location.search`，不再把 `?token=` 整段丢掉；
+    · 带对令牌访问一次后写 `qbm_token` Cookie（HttpOnly、SameSite=Lax、30 天）；
+      `check_token()` 在没有 URL/Header token 时回退读该 Cookie；显式带了错误 token 仍拒绝；
+    · 「没带令牌的普通访问」不再计为猜令牌失败（只有带了但不对才计数），刷新页面或
+      本机扫描请求不会把来源 IP 锁 5 分钟；被锁时首页返回 429 并显示「错误次数过多」；
+      提示页区分「没带 token」「带了但没通过（复制不完整/URL 编码）」「被锁」；
+    · 前端 `readToken` 依次取 URL 参数、localStorage、`__URL_TOKEN__`，URL 里的 token 会记到本地。
+  - **测试**：`test_copy_scope.py` 20→38 项、`test_token_page.py` 28→41 项；新增
+    `tests/unit/test_copy_targets_api.py`（37 项）、`tests/dom_test_copy_targets.js`（38 项）、
+    `tests/dom_test_token.js`（12 项）。全套通过（23 个 Python 测试文件 +
+    `check_frontend.py` / `run.py --check` + 10 个 Node DOM）。
+
 - 2026-12-31：**v2.2.0 —— 新增：AI 暂时连不上时先暂存消息，恢复后自动补回复**：
   - **问题**：QQ 连接正常、但 AI 接口暂时不可用（网络不通 / 超时 / 接口报错 /
     还没配好）时，消息直接按失败处理（发兜底回复或静默丢弃），不会补回。

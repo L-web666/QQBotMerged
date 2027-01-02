@@ -185,7 +185,11 @@
     if (U.el('app').classList.contains('nav-open')) U.el('app').classList.remove('nav-open');
     FX.remember('lastPage', page);
     if (location.hash !== '#' + page) {
-      try { history.replaceState(null, '', '#' + page); } catch (e) { /* 忽略 */ }
+      try {
+        // **必须保留 ?token=...**：以前写成 `'#' + page`，会把查询串整段丢掉 ——
+        // 地址栏马上变成没有令牌的网址，之后一刷新 / 复制地址就又回到「需要访问令牌」。
+        history.replaceState(null, '', location.pathname + location.search + '#' + page);
+      } catch (e) { /* 忽略 */ }
     }
     refreshPage(page, false);
   }

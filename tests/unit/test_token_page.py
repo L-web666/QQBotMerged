@@ -85,6 +85,13 @@ def main():
         body = response.get_data(as_text=True)
         check("错误令牌返回 401", response.status_code == 401, str(response.status_code))
         check("错误令牌也只给提示页", "boot-data" not in body, "")
+        check("提示页会说明「带了令牌但没通过」（方便自查）",
+              "校验没通过" in body, body[:80])
+
+        print("\n[A1b] 没带令牌时提示页会说是「没带 token」")
+        response = client.get("/")
+        check("提示「没有带 token 参数」",
+              "没有带 token 参数" in response.get_data(as_text=True), "")
 
         print("\n[A3] 正确令牌正常加载")
         response = client.get("/?token=" + TOKEN)
@@ -100,7 +107,8 @@ def main():
               "页面里没找到 %s" % _ver)
 
         print("\n[A4] 前端路由回落（404 那条路）不能绕过")
-        response = client.get("/some/route")
+        anon = make_client(root, TOKEN)     # 新客户端：不带刚才的记住 cookie
+        response = anon.get("/some/route")
         body = response.get_data(as_text=True)
         check("回落也返回 401", response.status_code == 401, str(response.status_code))
         check("回落也只看得到提示页", "boot-data" not in body, "")
@@ -119,14 +127,52 @@ def main():
         check("服务层：无令牌配置不做门禁", response.status_code == 200,
               str(response.status_code))
 
-        print("\n[A7] 令牌错误次数过多时首页也是提示页")
+        print("\n[A7] 令牌错误次数过多时首页也是提示页（并说明被锁定）")
         hammer = make_client(root, TOKEN)
         for index in range(12):
             hammer.get("/?token=BAD%d" % index)
         response = hammer.get("/")
+        body = response.get_data(as_text=True)
         check("被锁定后首页不是后台页面",
-              "boot-data" not in response.get_data(as_text=True),
+              "boot-data" not in body,
               str(response.status_code))
+        check("被锁定返回 429（不再冒充 401）",
+              response.status_code == 429, str(response.status_code))
+        check("提示页说明了「错误次数过多」",
+              "错误次数过多" in body, body[:80])
+        response2 = hammer.get("/?token=" + TOKEN)
+        body2 = response2.get_data(as_text=True)
+        check("被锁定期间正确令牌也暂时被拒，并说明原因",
+              response2.status_code == 429 and "错误次数过多" in body2,
+              "%s %s" % (response2.status_code, body2[:60]))
+
+        print("\n[A8] 带对令牌访问过一次后：浏览器记住它（HttpOnly Cookie）")
+        cookie_token = "COOKIE-TOKEN-0123456789abcdef"
+        cookie_client = make_client(root, cookie_token)
+        response = cookie_client.get("/?token=" + cookie_token)
+        check("首次带 token 能进", response.status_code == 200, str(response.status_code))
+        set_cookie = response.headers.get("Set-Cookie", "")
+        check("响应设置了 qbm_token cookie", "qbm_token=" in set_cookie, set_cookie[:80])
+        check("cookie 是 HttpOnly + SameSite=Lax",
+              "HttpOnly" in set_cookie and "SameSite=Lax" in set_cookie, set_cookie[:120])
+        response = cookie_client.get("/")
+        check("之后不带 ?token= 也能进", response.status_code == 200,
+              str(response.status_code))
+        check("不带 token 进的是完整后台页面",
+              "boot-data" in response.get_data(as_text=True), "")
+        response = cookie_client.get("/?token=WRONG")
+        check("地址里显式带了错误 token 仍然拒绝（不拿 cookie 糊弄）",
+              response.status_code == 401, str(response.status_code))
+
+        print("\n[A9] 没带令牌的普通访问不按「猜令牌」计数（刷新不会把自己锁住）")
+        fresh2 = make_client(root, "ANOTHER-TOKEN-FOR-TEST-xyz")
+        codes = []
+        for _ in range(14):
+            codes.append(fresh2.get("/").status_code)
+        check("连续 14 次空访问仍是 401（不是 429）",
+              set(codes) == {401}, str(codes))
+        ok = fresh2.get("/?token=ANOTHER-TOKEN-FOR-TEST-xyz")
+        check("之后带正确令牌立刻能进", ok.status_code == 200, str(ok.status_code))
 
         # ---------- B. 令牌打印方式 ----------
         # 现在的行为（与旧版相反）：**不再**用 print 单独打印一个带令牌的地址框，

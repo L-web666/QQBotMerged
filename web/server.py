@@ -22,10 +22,11 @@ import queue
 import threading
 import time
 import uuid
+from html import escape as _html_escape
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
-from flask import (Flask, Blueprint, Response, jsonify, render_template, request,
+from flask import (Flask, Blueprint, Response, g, jsonify, render_template, request,
                    send_file, send_from_directory, stream_with_context)
 
 from core import config_schema as schema
@@ -225,15 +226,33 @@ def create_app(config_manager, logger_obj: logging.Logger = None) -> Flask:
                             "message": "令牌错误次数过多，请 %d 分钟后再试"
                                        % (AUTH_BLOCK_SECONDS // 60)}), 429
         provided = (request.args.get("token") or request.headers.get("X-Auth-Token") or "").strip()
+        cookie_token = (request.cookies.get("qbm_token") or "").strip()
         if _token_equal(provided, expected):
             auth_failures.pop(key, None)       # 成功即清零
+            if provided:
+                # 让浏览器记住这次令牌（下次不带 ?token= 直接打开也能进；
+                # 启动提示里说的"浏览器会记住这次的令牌"靠的就是它）。
+                try:
+                    g.remember_token = expected
+                except Exception:
+                    pass
             return None
-        _note_auth_failure(key)
-        failures = (auth_failures.get(key) or {}).get("count", 1)
-        logger.warning("令牌校验失败（来源 %s，累计 %d 次）", key, failures)
+        if not provided and cookie_token and _token_equal(cookie_token, expected):
+            auth_failures.pop(key, None)
+            return None
+        # **只有「带了令牌但不对」才算一次猜令牌失败**：普通未登录访问（地址里
+        # 没带 token、也没 cookie）不计入封锁次数 —— 否则刷新几次页面就会把自己
+        # 锁 5 分钟，之后连正确令牌也被拒，很难自查。
+        attempt = provided or cookie_token
+        if attempt:
+            _note_auth_failure(key)
+        failures = (auth_failures.get(key) or {}).get("count", 0)
+        logger.warning("令牌校验失败（来源 %s，累计 %d 次%s）", key, failures,
+                       "" if attempt else "，未带令牌")
         # 取证：失败的鉴权尝试同样留痕（**不记录提供的令牌内容**）
         audit("security.auth_failed", target=request.path, result="denied",
-              detail={"key": key, "count": failures, "method": request.method})
+              detail={"key": key, "count": failures, "method": request.method,
+                      "had_token": bool(attempt)})
         return jsonify({"success": False, "message": "token 无效或缺失", "auth_required": True}), 401
 
     def guard():
@@ -489,6 +508,25 @@ def create_app(config_manager, logger_obj: logging.Logger = None) -> Flask:
         response.headers.setdefault("X-Frame-Options", "DENY")
         return response
 
+    @app.after_request
+    def remember_token_cookie(response):
+        """带对令牌访问过一次后，让浏览器记住它（下次不带 ?token= 也能进）。
+
+        用 HttpOnly Cookie：JS 读不到、只随同源请求自动带上；SameSite=Lax
+        防跨站带 cookie；状态变更接口另有 CSRF 同源校验。
+        只在「本次请求主动提供了正确令牌」时设置，不会对普通访问乱发。
+        """
+        try:
+            token = g.pop("remember_token", "")
+        except Exception:
+            token = ""
+        if token:
+            response.set_cookie(
+                "qbm_token", token, max_age=30 * 24 * 3600,
+                httponly=True, samesite="Lax",
+                secure=bool(request.is_secure), path="/")
+        return response
+
     # ================================================================== 自动更新
     updater_slot: Dict[str, Any] = {}
 
@@ -542,8 +580,16 @@ def create_app(config_manager, logger_obj: logging.Logger = None) -> Flask:
         }
 
     # ================================================================== 页面
-    def _denied_page() -> str:
-        """未通过令牌校验时返回的极简页面（不含任何后台逻辑与数据）。"""
+    def _denied_page(reason: str = "") -> str:
+        """未通过令牌校验时返回的极简页面（不含任何后台逻辑与数据）。
+
+        `reason` 用来告诉用户**这次为什么没通过**：没带令牌 / 带了但不匹配 /
+        输错次数过多被临时锁定 —— 以前三种情况都只显示同一句话，很难自查。
+        """
+        note = ""
+        if reason:
+            note = ('<p class="reason" style="color:#f0b4b4">' +
+                    _html_escape(str(reason)) + '</p>')
         return """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -562,12 +608,15 @@ def create_app(config_manager, logger_obj: logging.Logger = None) -> Flask:
 </style></head><body>
 <div class="box">
   <h1>🔒 需要访问令牌</h1>
+  __NOTE__
   <p>这个后台需要令牌才能打开。请在地址后面加上 <code>?token=你的令牌</code>。</p>
   <p>程序的<b>控制台窗口</b>在每次启动时都会打印带令牌的完整地址，直接复制到浏览器即可。</p>
   <div class="tip">令牌在 <code>config.json</code> 的 <code>web.token</code>，
-    也可以在「设置 → 网页后台」里修改。</div>
+    也可以在「设置 → 网页后台」里修改。<br>
+    注意：令牌要完整复制（不能有省略号或空格）；含特殊字符时请做 URL 编码。<br>
+    短时间内输错太多次会被临时锁定约 5 分钟，之后正确令牌也会暂时被拒。</div>
 </div>
-</body></html>"""
+</body></html>""".replace("__NOTE__", note)
 
     @app.route("/")
     def index():
@@ -579,8 +628,29 @@ def create_app(config_manager, logger_obj: logging.Logger = None) -> Flask:
         """
         blocked = check_token()
         if blocked:
-            # 401 的语义在这里同样成立；但页面已经给了可读的说明，不额外弹窗
-            return _denied_page(), 401
+            # check_token() 返回的是 (Response, status) 元组（401 / 429 都是），
+            # 不能直接当 Response 用；以前这里统一写成 401，把「输错太多次被锁定」
+            # 也显示成普通的「需要访问令牌」，用户根本看不出为什么正确令牌也没用。
+            if isinstance(blocked, tuple):
+                blocked_resp = blocked[0]
+                status = int(blocked[1]) if len(blocked) > 1 else 401
+            else:
+                blocked_resp = blocked
+                status = int(getattr(blocked, "status_code", 401) or 401)
+            try:
+                data = blocked_resp.get_json(silent=True) or {}
+            except Exception:
+                data = {}
+            provided = (request.args.get("token") or "").strip()
+            if status == 429:
+                reason = data.get("message") or "令牌错误次数过多，请稍后再试"
+            elif provided:
+                reason = ("地址里带了令牌，但校验没通过 —— 请确认复制完整"
+                          "（没有省略号/空格），特殊字符需要 URL 编码")
+            else:
+                reason = "当前地址里没有带 token 参数"
+            # 状态码照实返回：被临时锁定是 429，其它是 401（页面里已有可读说明）
+            return _denied_page(reason), status
         return render_template("index.html", boot=boot_payload())
 
     @app.route("/health")
@@ -2244,13 +2314,17 @@ def create_app(config_manager, logger_obj: logging.Logger = None) -> Flask:
 
     @app.route("/api/admin/config/copy_to_all", methods=["POST"])
     def admin_config_copy_to_all():
-        """把当前机器人的设置复制到所有其它机器人。
+        """把当前机器人的设置复制到其它机器人。
 
         **两种范围**（由前端决定，误用会覆盖别人的配置，所以必须显式区分）：
           · 带 `section`：只复制**这一个分组**里属于该机器人的字段
-            （分组右上角的「应用到所有机器人」就是它，不碰其它分组）；
+            （分组右上角的「应用到其它机器人」就是它，不碰其它分组）；
           · 不带 `section`：复制该机器人的**全部**自定义设置
             （页面顶部的「全部应用」）。
+
+        **目标机器人**：
+          · 带 `targets: ["bot2", ...]`：只复制到这些机器人（页面弹窗里勾选的）；
+          · 不带 `targets`：保留旧行为「所有其它机器人」（兼容旧调用/脚本）。
         """
         blocked = check_token()
         if blocked:
@@ -2259,6 +2333,32 @@ def create_app(config_manager, logger_obj: logging.Logger = None) -> Flask:
         bot_id = str(body.get("bot_id") or config_manager.active_bot_id()).strip()
         if not bot_id:
             return jsonify({"success": False, "message": "没有可用的机器人"}), 400
+
+        targets = None
+        if body.get("targets") is not None:
+            raw_targets = body.get("targets")
+            if not isinstance(raw_targets, list):
+                return jsonify({"success": False,
+                                "message": "targets 必须是机器人 id 的数组"}), 400
+            targets = []
+            for item in raw_targets:
+                target_id = str(item or "").strip()
+                if target_id and target_id not in targets:
+                    targets.append(target_id)
+            if not targets:
+                return jsonify({"success": False,
+                                "message": "请至少选择一个要应用到的机器人"}), 400
+            if str(bot_id) in targets:
+                return jsonify({"success": False,
+                                "message": "来源机器人不能作为复制目标"}), 400
+            known_ids = {
+                str(item.get("id")) for item in (config_manager.config.get("bots") or [])
+                if isinstance(item, dict)
+            }
+            unknown = [item for item in targets if item not in known_ids]
+            if unknown:
+                return jsonify({"success": False,
+                                "message": "这些机器人不存在：" + "、".join(unknown)}), 400
 
         section = str(body.get("section") or "").strip()
         only_paths = None
@@ -2272,14 +2372,16 @@ def create_app(config_manager, logger_obj: logging.Logger = None) -> Flask:
             only_paths = [path for path in schema.SECTION_FIELDS[section]
                           if schema.is_per_bot(path)]
 
-        result = config_manager.copy_bot_settings_to_all(bot_id, only_paths=only_paths)
+        result = config_manager.copy_bot_settings_to_all(
+            bot_id, only_paths=only_paths, targets=targets)
         rt = runtime()
         if rt is not None and result.get("copied"):
             try:
-                rt.on_config_changed(source="一键应用到所有机器人")
+                rt.on_config_changed(source="一键应用到其它机器人")
             except Exception as exc:
                 logger.warning("复制后热更新失败：%s", exc)
-        return jsonify({"success": True, "section": section, **result})
+        return jsonify({"success": True, "section": section,
+                        "targets": targets if targets is not None else [], **result})
 
     @app.route("/api/admin/config/reset_bot", methods=["POST"])
     def admin_config_reset_bot():

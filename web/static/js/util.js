@@ -20,12 +20,27 @@
     return global.__BOOT__ || {};
   }
 
+  function storeToken(token) {
+    try {
+      if (token && global.localStorage) global.localStorage.setItem('qbm-token', token);
+    } catch (e) { /* 忽略隐私模式限制 */ }
+  }
+
   function readToken() {
+    // 1) 地址里带了 ?token=：以它为准，并记到本地 —— 之后刷新 / 去掉查询串也能进
     try {
       var params = new URLSearchParams(global.location ? global.location.search : '');
       var fromUrl = params.get('token') || '';
-      if (fromUrl) return fromUrl;
+      if (fromUrl) {
+        storeToken(fromUrl);
+        return fromUrl;
+      }
     } catch (e) { /* 老浏览器没有 URLSearchParams */ }
+    // 2) 本地记住的令牌（启动提示里说的"浏览器会记住这次的令牌"）
+    try {
+      var saved = global.localStorage ? global.localStorage.getItem('qbm-token') : '';
+      if (saved) return saved;
+    } catch (e) { /* 忽略 */ }
     return global.__URL_TOKEN__ || '';
   }
 
@@ -207,12 +222,37 @@
     return new Promise(function (resolve) {
       var modal = el('confirmModal');
       el('confirmTitle').textContent = opts.title || '请确认';
-      el('confirmBody').innerHTML = opts.html || esc(opts.text || '确定要执行该操作吗？');
+      var bodyEl = el('confirmBody');
+      bodyEl.innerHTML = opts.html || esc(opts.text || '确定要执行该操作吗？');
       var okBtn = el('confirmOk');
       var cancelBtn = el('confirmCancel');
       okBtn.textContent = opts.okText || '确认';
       okBtn.className = 'btn ' + (opts.danger === false ? 'primary' : 'danger');
       modal.style.display = 'flex';
+
+      function showValidationError(message) {
+        if (!bodyEl) return;
+        var box = null;
+        try {
+          if (typeof bodyEl.querySelector === 'function') {
+            box = bodyEl.querySelector('[data-confirm-error]');
+          }
+        } catch (e) { box = null; }
+        if (!box) {
+          try {
+            if (typeof bodyEl.insertAdjacentHTML === 'function') {
+              bodyEl.insertAdjacentHTML('beforeend',
+                '<div data-confirm-error style="margin-top:8px;color:#dc2626"></div>');
+              box = typeof bodyEl.querySelector === 'function'
+                ? bodyEl.querySelector('[data-confirm-error]') : null;
+            }
+          } catch (e) { box = null; }
+        }
+        if (box) {
+          box.textContent = message || '';
+          box.style.display = message ? 'block' : 'none';
+        }
+      }
 
       function cleanup(result) {
         modal.style.display = 'none';
@@ -223,7 +263,22 @@
         document.removeEventListener('keydown', onKey);
         resolve(result);
       }
-      function onOk() { cleanup(true); }
+      function onOk() {
+        // 可选校验：返回非空字符串时不关闭弹窗，并把原因显示在正文里
+        if (typeof opts.validate === 'function') {
+          var message = '';
+          try {
+            message = opts.validate() || '';
+          } catch (e) {
+            message = '请检查填写内容';
+          }
+          if (message) {
+            showValidationError(message);
+            return;
+          }
+        }
+        cleanup(true);
+      }
       function onCancel() { cleanup(false); }
       function onBackdrop(event) { if (event.target === modal) cleanup(false); }
       function onKey(event) { if (event.key === 'Escape') cleanup(false); }

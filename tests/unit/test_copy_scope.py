@@ -133,6 +133,66 @@ def main() -> int:
     check("复制空字段表时什么都不改",
           cm.bot_overrides("bot2").get("reply.max_history") == 99, "")
 
+    # ---- 6. 指定目标机器人（弹窗勾选）
+    print("\n[6] 指定目标：只改勾选的机器人")
+    seed(cm)
+    r6 = cm.copy_bot_settings_to_all("bot1", only_paths=ai_paths, targets=["bot2"])
+    check("只指定 bot2：bot2 拿到这一类字段",
+          cm.bot_overrides("bot2").get("ai.model") == "deepseek-chat",
+          str(cm.bot_overrides("bot2")))
+    check("只指定 bot2：**bot3 完全没被动**",
+          cm.bot_overrides("bot3").get("ai.model") is None,
+          str(cm.bot_overrides("bot3")))
+    check("只指定 bot2：bot2 其它分组保留",
+          cm.bot_overrides("bot2").get("reply.max_history") == 99
+          and cm.bot_overrides("bot2").get("send.max_retries") == 7,
+          str(cm.bot_overrides("bot2")))
+    check("结果里的 copied 只算选中的（1 个）", r6.get("copied") == 1, str(r6))
+    check("结果里带 targets", r6.get("targets") == ["bot2"], str(r6.get("targets")))
+    check("提示说复制到「选中的」而不是「其它」",
+          "选中的" in r6.get("message", ""), r6.get("message", ""))
+
+    print("\n[7] 指定多个目标 / 全部复制覆盖")
+    seed(cm)
+    r7 = cm.copy_bot_settings_to_all("bot1", targets=["bot2", "bot3"])
+    check("多目标：bot2、bot3 都拿到了全部设置",
+          cm.bot_overrides("bot2").get("reply.require_mention") is True
+          and cm.bot_overrides("bot3").get("reply.require_mention") is True,
+          str([cm.bot_overrides("bot2"), cm.bot_overrides("bot3")]))
+    check("多目标：目标原来的 send 被覆盖掉（全部复制是替换）",
+          cm.bot_overrides("bot2").get("send.max_retries") is None,
+          str(cm.bot_overrides("bot2")))
+    check("多目标：copied = 2", r7.get("copied") == 2, str(r7.get("copied")))
+    check("多目标：targets 排好序", r7.get("targets") == ["bot2", "bot3"],
+          str(r7.get("targets")))
+
+    print("\n[8] 非法目标：不做任何修改")
+    seed(cm)
+    r8 = cm.copy_bot_settings_to_all("bot1", targets=[])
+    check("空目标列表 → copied 0", r8.get("copied") == 0, str(r8))
+    check("空目标列表：bot2 没被改",
+          cm.bot_overrides("bot2").get("ai.model") is None,
+          str(cm.bot_overrides("bot2")))
+    r8b = cm.copy_bot_settings_to_all("bot1", targets=["bot1"])
+    check("只选了来源机器人自己 → copied 0（不能复制给自己）",
+          r8b.get("copied") == 0, str(r8b))
+    check("只选了来源自己：bot2/bot3 都没被改",
+          cm.bot_overrides("bot2").get("ai.model") is None
+          and cm.bot_overrides("bot3").get("ai.model") is None, "")
+    r8c = cm.copy_bot_settings_to_all("bot1", targets=["bot2", "ghost"])
+    check("未知目标不影响选中目标（manager 层只按 id 过滤）",
+          r8c.get("copied") == 1
+          and cm.bot_overrides("bot2").get("ai.model") == "deepseek-chat", str(r8c))
+
+    print("\n[9] 向后兼容：不传 targets 仍是所有其它机器人")
+    seed(cm)
+    r9 = cm.copy_bot_settings_to_all("bot1", only_paths=ai_paths)
+    check("不传 targets：bot2 和 bot3 都拿到",
+          cm.bot_overrides("bot2").get("ai.model") == "deepseek-chat"
+          and cm.bot_overrides("bot3").get("ai.model") == "deepseek-chat", "")
+    check("不传 targets：copied = 2", r9.get("copied") == 2, str(r9.get("copied")))
+    check("不传 targets：targets 为空列表", r9.get("targets") == [], str(r9.get("targets")))
+
     shutil.rmtree(WORK, ignore_errors=True)
     print("\n" + "=" * 70)
     print(f"  通过 {len(PASSED)} 项，失败 {len(FAILED)} 项")
